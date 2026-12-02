@@ -97,8 +97,8 @@ Configuration
 .. code-block:: yaml
 
    - step:
-       giturl: git@github.com:KennyGraham1/STEPModel.git
-       repo_hash: floatcsep-interface
+       giturl: https://github.com/pabloitu/step-python.git
+       repo_hash: main
        forecast_type: gridded
        fmt: dat
        path: models/step
@@ -110,14 +110,16 @@ Configuration
            catalog_file: catalog.csv
          forecast:
            min_magnitude: 3.0
-           region_code: 90
            parameters:
-             a_value: -1.00
+             a_value: -1.59
              b_value: 1.03
              p_value: 1.07
              c_value: 0.04
 
 **Notes**
+- ``step-python`` is a Python port of the OpenSHA STEP code (Gerstenberger et al., 2005), with
+  the Java bugs fixed. ``model: {java: true}`` in ``func_kwargs`` reproduces the Java output.
+- ``func_kwargs`` are written into ``models/step/input/step_config.yaml`` for each window.
 - ``build: docker`` — the engine will build a Docker image from the repo.
 - ``fmt: dat`` specifies the created forecast, which are interpreted as GriddedForecasts
 
