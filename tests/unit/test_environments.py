@@ -261,6 +261,27 @@ class TestCondaEnvironmentManager(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             m.install_dependencies()
 
+    @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch("subprocess.Popen")
+    def test_run_command_splits_args(self, mock_popen, _conda_exe):
+        m = CondaManager("test_base", "/path/to/model")
+        mock_popen.return_value = SimpleNamespace(stdout=iter([]), wait=lambda: 0)
+
+        m.run_command("pymock /tmp/run/input/args.txt")
+
+        called = mock_popen.call_args[0][0]
+        self.assertEqual(called[:5], ["conda", "run", "--live-stream", "-n", m.env_name])
+        self.assertEqual(called[5:], ["pymock", "/tmp/run/input/args.txt"])
+
+    @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch("subprocess.Popen")
+    def test_run_command_fail_raises(self, mock_popen, _conda_exe):
+        m = CondaManager("test_base", "/path/to/model")
+        mock_popen.return_value = SimpleNamespace(stdout=iter(["Traceback\n"]), wait=lambda: 1)
+
+        with self.assertRaises(RuntimeError):
+            m.run_command("pymock")
+
     @patch("shutil.which", return_value="conda")
     @patch("os.path.exists", side_effect=[False, False, True])
     @patch(
@@ -478,6 +499,7 @@ class TestVenvEnvironmentManager(unittest.TestCase):
         mock_popen.assert_called_once_with(
             output_cmd,
             shell=True,
+            cwd=self.manager.model_directory,
             env=unittest.mock.ANY,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -656,6 +678,19 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             self.manager.run_command()
+
+    def test_run_command_overrides_entrypoint(self):
+        fake_container = MagicMock()
+        fake_container.wait.return_value = {"StatusCode": 0}
+        self.mock_client.containers.run.return_value = fake_container
+
+        self.manager.run_command("etas-run /app/input/args.json")
+        kwargs = self.mock_client.containers.run.call_args.kwargs
+        self.assertEqual(kwargs["entrypoint"], ["etas-run", "/app/input/args.json"])
+
+        self.mock_client.containers.run.reset_mock()
+        self.manager.run_command()
+        self.assertNotIn("entrypoint", self.mock_client.containers.run.call_args.kwargs)
 
     def test_install_dependencies_noop(self):
         self.manager.install_dependencies()

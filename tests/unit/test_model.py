@@ -337,8 +337,38 @@ class TestTimeDependentModel(TestModel):
         self.model.create_forecast(tstring, force=True)
 
         self.mock_environment_instance.run_command.assert_called_once_with(
-            command=f"{self.func}",
+            command=f"{self.func} /path/to/args_file.txt",
             input_volume=Path("input"),
+            run_label=f"{self.name}_{tstring}",
+            forecast_volume="forecasts",
+        )
+
+    @patch("floatcsep.model.TimeDependentModel.prepare_args")
+    @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
+    def test_create_forecast_quotes_args_path(self, preps_extra_mock, prep_args_mock):
+        tstring = "2020-01-01_2020-12-31"
+        self.model.registry.forecast_exists.return_value = False
+        self.mock_registry_instance.get_args_key.return_value = "/run/input/Poisson Mock/args.txt"
+        self.model.create_forecast(tstring, force=True)
+
+        command = self.mock_environment_instance.run_command.call_args.kwargs["command"]
+        self.assertEqual(command, f"{self.func} '/run/input/Poisson Mock/args.txt'")
+
+    @patch("floatcsep.model.TimeDependentModel.prepare_args")
+    @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
+    def test_create_forecast_docker(self, preps_extra_mock, prep_args_mock):
+        from floatcsep.infrastructure.environments import DockerManager
+
+        tstring = "2020-01-01_2020-12-31"
+        staged = Path("results", tstring, "input", self.name)
+        self.model.environment = MagicMock(spec=DockerManager)
+        self.model.registry.forecast_exists.return_value = False
+        self.mock_registry_instance.get_input_dir.return_value = staged
+        self.model.create_forecast(tstring, force=True)
+
+        self.model.environment.run_command.assert_called_once_with(
+            command=f"{self.func} /app/input/args_file.txt",
+            input_volume=staged,
             run_label=f"{self.name}_{tstring}",
             forecast_volume="forecasts",
         )

@@ -4,10 +4,12 @@ import json
 import logging
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
 import venv
+from collections import deque
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Union, List
@@ -343,23 +345,28 @@ class CondaManager(EnvironmentManager):
             command (str): The command to be executed in the conda environment.
         """
         conda = self._conda_exe()
-        cmd = [conda, "run", "--live-stream", "-n", self.env_name, command]
+        cmd = [conda, "run", "--live-stream", "-n", self.env_name, *shlex.split(command)]
 
         process = subprocess.Popen(
             cmd,
+            cwd=self.model_directory,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             universal_newlines=True,
         )
         assert process.stdout is not None
+        tail = deque(maxlen=20)
         for line in process.stdout:
             log.debug(f"[{self.base_name}] {line.rstrip()}")
+            tail.append(line.rstrip())
         rc = process.wait()
 
         if rc != 0:
-            log.error(f"[{self.base_name}] Command exited with code {rc}: {command}")
-        else:
-            log.debug(f"[{self.base_name}] Command finished successfully.")
+            raise RuntimeError(
+                f"[{self.base_name}] Command failed with exit code {rc}: {command}\n"
+                + "\n".join(tail)
+            )
+        log.debug(f"[{self.base_name}] Command finished successfully.")
 
 
 class VenvManager(EnvironmentManager):
@@ -448,6 +455,7 @@ class VenvManager(EnvironmentManager):
         process = subprocess.Popen(
             full_command,
             shell=True,
+            cwd=self.model_directory,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -583,7 +591,7 @@ class DockerManager(EnvironmentManager):
 
     def run_command(
         self,
-        command: List[str] = None,
+        command: str = None,
         run_label: str = None,
         input_volume: Union[Path, str] = None,
         forecast_volume: Union[Path, str] = None,
@@ -591,7 +599,8 @@ class DockerManager(EnvironmentManager):
         cpus=None,
     ) -> None:
         """
-        Runs the model’s Docker container with input/ and forecasts/ mounted.
+        Runs the model’s Docker container with input/ and forecasts/ mounted, executing
+        ``command`` (``{func} {args_path}``) in place of the image entrypoint, if given.
         Streams logs and checks for non-zero exit codes.
         """
         model_root = Path(self.model_directory).resolve()
@@ -616,6 +625,8 @@ class DockerManager(EnvironmentManager):
             except AttributeError:
                 pass
 
+        if command:
+            run_kwargs["entrypoint"] = shlex.split(command)
         if run_label:
             run_kwargs["labels"] = {"model_timewindow": run_label}
         if mem_limit:

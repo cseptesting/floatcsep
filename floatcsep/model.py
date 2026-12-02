@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import shlex
 import shutil
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -10,7 +11,7 @@ from typing import List, Callable, Union, Sequence
 import yaml
 from csep.core.forecasts import GriddedForecast, CatalogForecast
 
-from floatcsep.infrastructure.environments import EnvironmentFactory
+from floatcsep.infrastructure.environments import EnvironmentFactory, DockerManager
 from floatcsep.infrastructure.registries import ModelRegistry
 from floatcsep.infrastructure.repositories import ForecastRepository, GriddedForecastRepository
 from floatcsep.utils.accessors import from_zenodo, from_git
@@ -431,8 +432,12 @@ class TimeDependentModel(Model):
         input_dir = self.registry.get_input_dir(tstring)
         forecast_dir = self.registry.get_forecast_dir()
         run_label = f"{self.name}_{tstring}"
+        args_path = Path(self.registry.get_args_key(tstring))
+        if isinstance(self.environment, DockerManager):
+            args_path = Path("/app/input", args_path.name)
+        command = f"{self.func} {shlex.quote(args_path.as_posix())}"
         self.environment.run_command(
-            command=f"{self.func}",
+            command=command,
             run_label=run_label,
             input_volume=input_dir,
             forecast_volume=forecast_dir,
