@@ -388,7 +388,12 @@ class TimeDependentModel(Model):
             ``catalog_id`` in the file, which misses trailing empty catalogs.
         """
         if isinstance(self.repository, GriddedForecastRepository):
-            return self.repository.load_forecast(tstring, name=self.name, region=region)
+            return self.repository.load_forecast(
+                tstring,
+                name=self.name,
+                region=region,
+                forecast_unit=self.__dict__.get("forecast_unit"),
+            )
         n_sims = self.func_kwargs.get("n_sims") or self.__dict__.get("n_sims")
         return self.repository.load_forecast(
             tstring, name=self.name, region=region, n_sims=n_sims

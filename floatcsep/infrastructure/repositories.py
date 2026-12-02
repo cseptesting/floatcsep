@@ -508,7 +508,8 @@ class GriddedForecastRepository(ForecastRepository):
             tstring (str, list): String representing the time-window
             name (str): Forecast name
             region (optional): A region, in case the forecast requires to be filtered lazily.
-            forecast_unit (float): The time unit (in decimal years) that the forecast represents
+            forecast_unit (float): The time unit (in decimal years) that the forecast represents.
+                If None, the forecast is taken as the expected counts in its time window.
 
         Returns:
             The CSEP CatalogForecast object or a list of them.
@@ -554,7 +555,7 @@ class GriddedForecastRepository(ForecastRepository):
             end_time=end_date,
         )
 
-        scale = time_horizon / fc_unit
+        scale = time_horizon / fc_unit if fc_unit else 1.0
         if scale != 1.0:
             forecast_ = forecast_.scale(scale)
 

@@ -324,7 +324,7 @@ class TestTimeDependentModel(TestModel):
         )
         model.get_forecast(tstring, region="region")
         model.repository.load_forecast.assert_called_once_with(
-            tstring, name=self.name, region="region"
+            tstring, name=self.name, region="region", forecast_unit=None
         )
 
     @patch("floatcsep.model.TimeDependentModel.prepare_args")

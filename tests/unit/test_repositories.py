@@ -174,6 +174,22 @@ class TestGriddedForecastRepository(unittest.TestCase):
                 end_time=datetime.datetime(2024, 1, 1),
             )
 
+    @patch.object(GriddedForecast, "__init__", return_value=None)
+    @patch.object(GriddedForecast, "event_count", new_callable=PropertyMock)
+    @patch.object(GriddedForecast, "scale")
+    @patch.object(GriddedForecastParsers, "hdf5")
+    def test_load_single_forecast_window_counts(
+        self, mock_parser, mock_scale, mock_count, mock_init
+    ):
+        mock_count.return_value = 2
+        mock_parser.return_value = ("rates", "region", "mags")
+        repo = GriddedForecastRepository(self.registry, lazy_load=False)
+        mock_scale.return_value = GriddedForecast()
+        repo._load_single_forecast("2023-01-01_2023-01-02", None, "axe")
+        mock_scale.assert_not_called()
+        repo._load_single_forecast("2023-01-01_2023-01-02", 1, "axe")
+        mock_scale.assert_called_once()
+
     @patch.object(GriddedForecastParsers, "hdf5")
     def test_lazy_load_behavior(self, mock_parser):
         mock_parser.return_value = ("rates", "region", "mags")
