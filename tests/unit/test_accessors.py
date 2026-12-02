@@ -176,6 +176,26 @@ class TestFromGitLocal(unittest.TestCase):
         from_git(url=str(self.src_repo), path=str(self.target), branch=None, force=False)
         self.assertTrue(self.target.exists() and self.target.is_dir())
 
+    def test_clone_commit_hash(self):
+        src = str(self.src_repo)
+        sha = subprocess.run(
+            ["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        (self.src_repo / "src" / "mod.py").write_text("x = 2\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", src, "commit", "-q", "--no-gpg-sign", "-am", "second"], check=True
+        )
+
+        from_git(url=f"file://{src}", path=str(self.target), branch=sha[:7], force=False)
+        self.assertEqual((self.target / "src" / "mod.py").read_text(), "x = 1\n")
+        self.assertFalse((self.target / ".git").exists())
+
+    def test_clone_unknown_ref_raises(self):
+        import git
+
+        with self.assertRaises(git.GitCommandError):
+            from_git(url=str(self.src_repo), path=str(self.target), branch="nope", force=False)
+
 
 class TestFromGitArgs(unittest.TestCase):
     @mock.patch("floatcsep.utils.accessors.git.Repo.clone_from")

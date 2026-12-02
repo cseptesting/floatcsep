@@ -106,7 +106,16 @@ def from_git(url, path, branch=None, depth=1, force=False, **kwargs):
 
     os.makedirs(path, exist_ok=True)
 
-    repo = git.Repo.clone_from(url, path, branch=branch, **kwargs)
+    try:
+        repo = git.Repo.clone_from(url, path, branch=branch, **kwargs)
+    except git.GitCommandError:
+        if not branch:
+            raise
+        shutil.rmtree(path, ignore_errors=True)
+        os.makedirs(path, exist_ok=True)
+        kwargs.pop("depth", None)
+        repo = git.Repo.clone_from(url, path, **kwargs)
+        repo.git.checkout(branch)
     git_dir = os.path.join(path, ".git")
     if os.path.isdir(git_dir):
         shutil.rmtree(git_dir)
