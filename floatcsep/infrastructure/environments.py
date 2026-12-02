@@ -471,6 +471,9 @@ class DockerManager(EnvironmentManager):
     containers for the environment.
     """
 
+    HASH_LABEL = "floatcsep.source_hash"
+    SKIP_DIRS = {"input", "forecasts", ".git"}
+
     def __init__(self, base_name: str, model_directory: str) -> None:
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
@@ -496,7 +499,12 @@ class DockerManager(EnvironmentManager):
             except APIError as e:
                 log.warning(f"[{self.base_name}] Could not remove image: {e}")
 
-        # If image is missing or rebuild was requested, build it now
+        # Rebuild if the image is missing, forced, or built from another source
+        source_hash = self.source_hash()
+        if not force and self.env_exists() and self.image_hash() != source_hash:
+            log.info(f"[{self.base_name}] Model source changed, rebuilding '{self.image_tag}'")
+            force = True
+
         if force or not self.env_exists():
             build_path = os.path.abspath(self.model_directory)
             uid, gid = os.getuid(), os.getgid()
@@ -512,6 +520,7 @@ class DockerManager(EnvironmentManager):
                 rm=True,
                 decode=True,
                 buildargs=build_args,
+                labels={self.HASH_LABEL: source_hash},
                 nocache=False,  # todo: create model arg for --no-cache
             )
 
@@ -525,6 +534,36 @@ class DockerManager(EnvironmentManager):
                     log.error(f"[{self.base_name}][build error] {msg}")
                     raise RuntimeError(f"Docker build error: {msg}")
             log.info(f"[{self.base_name}] Successfully built '{self.image_tag}'")
+
+    def source_hash(self) -> str:
+        """
+        Hash of the model source files (paths and contents) used to build the image. The
+        ``input``, ``forecasts`` and ``.git`` folders are skipped, as floatCSEP writes into
+        them at run time.
+        """
+        root = Path(self.model_directory)
+        md5 = hashlib.md5()
+        for dirpath, dirs, files in os.walk(root):
+            if Path(dirpath) == root:
+                dirs[:] = [d for d in dirs if d not in self.SKIP_DIRS]
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            for fn in sorted(files):
+                path = Path(dirpath, fn)
+                if not path.is_file():
+                    continue
+                md5.update(path.relative_to(root).as_posix().encode())
+                with open(path, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        md5.update(chunk)
+        return md5.hexdigest()
+
+    def image_hash(self) -> Union[str, None]:
+        """Source hash stored in the image label, None if missing."""
+        try:
+            labels = self.client.images.get(self.image_tag).labels or {}
+        except ImageNotFound:
+            return None
+        return labels.get(self.HASH_LABEL)
 
     def env_exists(self) -> bool:
         """

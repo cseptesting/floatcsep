@@ -539,6 +539,7 @@ class TestDockerManagerWithSDK(unittest.TestCase):
                 "USER_UID": str(os.getuid()),
                 "USER_GID": str(os.getgid()),
             },
+            labels={DockerManager.HASH_LABEL: self.manager.source_hash()},
             nocache=False,
         )
         infos = [call_args[0][0] for call_args in mock_log.info.call_args_list]
@@ -546,9 +547,53 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
     def test_create_environment_skips_when_exists_and_not_forced(self):
         self.manager.env_exists = MagicMock(return_value=True)
+        self.mock_client.images.get.return_value.labels = {
+            DockerManager.HASH_LABEL: self.manager.source_hash()
+        }
         self.manager.create_environment(force=False)
         self.mock_client.images.remove.assert_not_called()
         self.mock_client.api.build.assert_not_called()
+
+    def test_create_environment_rebuilds_when_source_changed(self):
+        self.manager.env_exists = MagicMock(return_value=True)
+        self.mock_client.images.get.return_value.labels = {DockerManager.HASH_LABEL: "old"}
+        self.mock_client.api.build.return_value = [{"stream": ""}]
+        self.manager.create_environment(force=False)
+        self.mock_client.api.build.assert_called_once()
+        self.assertEqual(
+            self.mock_client.api.build.call_args.kwargs["labels"],
+            {DockerManager.HASH_LABEL: self.manager.source_hash()},
+        )
+
+    def test_create_environment_rebuilds_unlabelled_image(self):
+        self.manager.env_exists = MagicMock(return_value=True)
+        self.mock_client.images.get.return_value.labels = {}
+        self.mock_client.api.build.return_value = [{"stream": ""}]
+        self.manager.create_environment(force=False)
+        self.mock_client.api.build.assert_called_once()
+
+    def test_source_hash(self):
+        h = self.manager.source_hash()
+        self.assertEqual(h, self.manager.source_hash())
+        for d in ("input", "forecasts", ".git"):
+            os.makedirs(os.path.join(self.model_dir, d), exist_ok=True)
+            with open(os.path.join(self.model_dir, d, "a.txt"), "w") as f:
+                f.write("runtime")
+        self.assertEqual(h, self.manager.source_hash())
+        os.makedirs(os.path.join(self.model_dir, "src", "input"), exist_ok=True)
+        with open(os.path.join(self.model_dir, "src", "input", "a.py"), "w") as f:
+            f.write("x = 1")
+        h2 = self.manager.source_hash()
+        self.assertNotEqual(h, h2)
+        with open(os.path.join(self.model_dir, "Dockerfile"), "a") as f:
+            f.write("CMD run\n")
+        self.assertNotEqual(h2, self.manager.source_hash())
+
+    def test_image_hash(self):
+        self.mock_client.images.get.return_value.labels = {DockerManager.HASH_LABEL: "abc"}
+        self.assertEqual(self.manager.image_hash(), "abc")
+        self.mock_client.images.get.side_effect = ImageNotFound("not found")
+        self.assertIsNone(self.manager.image_hash())
 
     def test_create_environment_force(self):
         self.manager.env_exists = MagicMock(return_value=True)
