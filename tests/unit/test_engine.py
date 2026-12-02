@@ -186,6 +186,50 @@ class TestParallelExceptionPath(unittest.TestCase):
         g.run_parallel(max_workers=2)
 
 
+class Win:
+    def __init__(self, name, fail=False):
+        self.name = name
+        self.fail = fail
+        self.calls = 0
+
+    def go(self, tstring=None):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("boom")
+
+
+class TestFailureHandling(unittest.TestCase):
+    def build(self):
+        g = TaskGraph()
+        self.bad, self.good, self.other = Win("Bad", True), Win("Good"), Win("Other")
+        self.tasks = [
+            Task(self.bad, "go", tstring="w1"),
+            Task(self.good, "go", tstring="w1"),
+            Task(self.other, "go", tstring="w2"),
+        ]
+        for t in self.tasks:
+            g.add(t)
+        g.add_dependency(self.tasks[1], dep_inst=self.bad, dep_meth="go", dkw="w1")
+        return g
+
+    def check(self, g):
+        fail, child, other = self.tasks
+        self.assertIsInstance(g.failed[fail], RuntimeError)
+        self.assertIn("skipped", g.failed[child])
+        self.assertNotIn(other, g.failed)
+        self.assertEqual((self.good.calls, self.other.calls), (0, 1))
+
+    def test_sequential_continues_and_skips_dependents(self):
+        g = self.build()
+        g.run()
+        self.check(g)
+
+    def test_parallel_continues_and_skips_dependents(self):
+        g = self.build()
+        g.run_parallel(max_workers=1)
+        self.check(g)
+
+
 class TestParallelDependencyRelease(unittest.TestCase):
     def test_dependency_release_and_backfill_submit(self):
         g = TaskGraph()

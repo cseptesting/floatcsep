@@ -593,6 +593,16 @@ class Experiment:
         log.debug("Post-run result summary")
         log_results_tree(log, self.registry)
 
+        failed = self.task_graph.failed
+        if failed:
+            errors = "\n".join(
+                f"  {getattr(t.obj, 'name', t.obj.__class__.__name__)}.{t.method}"
+                f" {t.kwargs.get('tstring') or t.kwargs.get('timewindow', '')}: {e}"
+                for t, e in failed.items()
+            )
+            n = self.task_graph.ntasks
+            raise RuntimeError(f"{len(failed)} of {n} tasks failed:\n{errors}")
+
     def read_results(self, test: Evaluation, window: str) -> List:
         """
         Reads an Evaluation result for a given time window and returns a list of the results

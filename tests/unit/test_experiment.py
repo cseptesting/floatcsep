@@ -275,6 +275,32 @@ class TestExperiment(TestCase):
                 {(d.method, d.kwargs["tstring"]) for d in deps},
             )
 
+    def test_run_raises_after_all_tasks(self, *args):
+        exp = Experiment(
+            start_date=datetime(2020, 1, 1),
+            end_date=datetime(2020, 1, 3),
+            horizon="1days",
+            exp_class="td",
+            **_region_config,
+            catalog=_cat,
+        )
+        m = MagicMock(spec=TimeDependentModel)
+        m.name = "a"
+        m.create_forecast.side_effect = [RuntimeError("model crashed"), None]
+        exp.models = [m]
+        exp.set_tasks()
+        exp.catalog_repo = MagicMock()
+        for t in exp.task_graph.tasks:
+            if t.obj.__class__.__name__ == "CatalogRepository":
+                t.obj = exp.catalog_repo
+
+        with patch("floatcsep.experiment.log_models_tree"), patch(
+            "floatcsep.experiment.log_results_tree"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "1 of 6 tasks failed"):
+                exp.run()
+        self.assertEqual(m.create_forecast.call_count, 2)
+
     @classmethod
     def tearDownClass(cls) -> None:
         path_ = os.path.join(_dir, "../artifacts", "models", "model.hdf5")

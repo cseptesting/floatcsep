@@ -118,6 +118,7 @@ class TaskGraph:
         Initializes the TaskGraph with an empty task dictionary and task count.
         """
         self.tasks = OrderedDict()
+        self.failed = OrderedDict()
         self._ntasks = 0
         self.name = "floatcsep.infrastructure.engine.TaskGraph"
         self.profiler = Profiler()
@@ -208,8 +209,17 @@ class TaskGraph:
         try:
             self.profiler.begin(mode="sequential", ntasks=self.ntasks)
             for task, deps in self.tasks.items():
+                if any(d in self.failed for d in deps):
+                    self.failed[task] = "skipped, a dependency failed"
+                    log.warning(f"[Engine] Skip \n{task}")
+                    continue
                 log.debug(f"[Engine] Running task: \n{task}")
-                self._run_task(task)
+                try:
+                    self._run_task(task)
+                except Exception as e:
+                    self.failed[task] = e
+                    log.error(f"[Engine] Fail \n{task}: {e}")
+                    continue
                 log.debug(f"[Engine] Done")
 
         except KeyboardInterrupt:
@@ -235,10 +245,22 @@ class TaskGraph:
         running = {}
         completed = 0
 
-        def submit_task(executor, task):
-            log.debug(f"[Engine] Submit \n{task}")
-            fut = executor.submit(self._run_task, task)  # note: TaskGraph still executes tasks
-            running[fut] = task
+        def release(task):
+            for dep in dependents[task]:
+                indegree[dep] -= 1
+                if indegree[dep] == 0:
+                    ready.append(dep)
+
+        def submit_ready(executor):
+            while ready and len(running) < max_workers:
+                task = ready.popleft()
+                if any(d in self.failed for d in self.tasks[task]):
+                    self.failed[task] = "skipped, a dependency failed"
+                    log.warning(f"[Engine] Skip \n{task}")
+                    release(task)
+                    continue
+                log.debug(f"[Engine] Submit \n{task}")
+                running[executor.submit(self._run_task, task)] = task
 
         with ThreadPoolExecutor(max_workers=max_workers) as ex:
             try:
@@ -246,8 +268,7 @@ class TaskGraph:
                     mode=f"parallel (max_workers={max_workers})", ntasks=self.ntasks
                 )
 
-                while ready and len(running) < max_workers:
-                    submit_task(ex, ready.popleft())
+                submit_ready(ex)
                 while running:
                     for fut in as_completed(list(running.keys()), timeout=None):
                         task = running.pop(fut)
@@ -255,15 +276,11 @@ class TaskGraph:
                             fut.result()
                             log.debug(f"[Engine] Done \n{task}")
                         except Exception as e:
+                            self.failed[task] = e
                             log.error(f"[Engine] Fail \n{task}: {e}")
                         completed += 1
-
-                        for dep in dependents[task]:
-                            indegree[dep] -= 1
-                            if indegree[dep] == 0:
-                                ready.append(dep)
-                        while ready and len(running) < max_workers:
-                            submit_task(ex, ready.popleft())
+                        release(task)
+                        submit_ready(ex)
             except KeyboardInterrupt:
                 log.warning("[Engine] Keyboard Interrupt")
                 try:
