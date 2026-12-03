@@ -82,16 +82,82 @@ class EnvironmentManager(ABC):
         """
         pass
 
+    SKIP_DIRS = {"input", "forecasts"}
+    BUILD_FILES = (
+        "environment.yml",
+        "environment.yaml",
+        "requirements*.txt",
+        "setup.py",
+        "setup.cfg",
+        "pyproject.toml",
+    )
+
+    @property
+    def env_prefix(self) -> str:
+        """Base name and model directory hash, shared by every env built for this model."""
+        dir_hash = hashlib.md5(self.model_directory.encode()).hexdigest()[:8]
+        return f"{self.base_name}_{dir_hash}"
+
     def generate_env_name(self) -> str:
         """
-        Generates a unique environment name by hashing the model directory and appending it
-        to the base name.
+        Environment name ``{base_name}_{dir_hash}_{source_hash}``, so changed dependency
+        specs get a new environment.
 
         Returns:
             str: A unique name for the environment.
         """
-        dir_hash = hashlib.md5(self.model_directory.encode()).hexdigest()[:8]
-        return f"{self.base_name}_{dir_hash}"
+        return f"{self.env_prefix}_{self.build_hash[:12]}"
+
+    @cached_property
+    def env_name(self) -> str:
+        return self.generate_env_name()
+
+    @cached_property
+    def build_hash(self) -> str:
+        """Source hash computed once, so files written by a run do not change it."""
+        return self.source_hash()
+
+    def source_hash(self) -> str:
+        """
+        Hash of the files (paths and contents) the environment is built from. If
+        ``BUILD_FILES`` is set, only those top-level files: conda and venv install the model in
+        editable mode, so only its dependency specs need a new env. Otherwise the whole model
+        folder, skipping the top-level ``input`` and ``forecasts`` folders, which floatCSEP
+        writes at run time, and at any level hidden folders, ``__pycache__``, ``*.egg-info``
+        and virtual environments, which are written by git, python or pip.
+        """
+        root = Path(self.model_directory)
+        md5 = hashlib.md5()
+        if self.BUILD_FILES:
+            paths = sorted({p for g in self.BUILD_FILES for p in root.glob(g) if p.is_file()})
+            for path in paths:
+                md5.update(path.name.encode())
+                md5.update(path.read_bytes())
+            return md5.hexdigest()
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if not (Path(dirpath) == root and d in self.SKIP_DIRS)
+                and not d.startswith(".")
+                and d != "__pycache__"
+                and not d.endswith(".egg-info")
+                and not Path(dirpath, d, "pyvenv.cfg").exists()
+            )
+            for fn in sorted(files):
+                path = Path(dirpath, fn)
+                if not path.is_file():
+                    continue
+                md5.update(path.relative_to(root).as_posix().encode())
+                with open(path, "rb") as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b""):
+                        md5.update(chunk)
+        return md5.hexdigest()
+
+    def is_stale(self, name: str) -> bool:
+        """True for envs of this model built from other specs, or named before hashing."""
+        pattern = rf"{re.escape(self.env_prefix)}(_[0-9a-f]{{12}})?"
+        return name != self.env_name and re.fullmatch(pattern, name) is not None
 
 
 class CondaManager(EnvironmentManager):
@@ -112,7 +178,6 @@ class CondaManager(EnvironmentManager):
         """
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
-        self.env_name = self.generate_env_name()
         self.package_manager = self.detect_package_manager()
 
     @staticmethod
@@ -297,6 +362,27 @@ class CondaManager(EnvironmentManager):
             raise RuntimeError(f"Env {self.env_name} was not created successfully")
 
         self.install_dependencies()
+        self.remove_stale()
+
+    def remove_stale(self) -> None:
+        """Removes the envs of this model built from previous specs."""
+        res = subprocess.run(
+            [self._conda_exe(), "env", "list", "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if res.returncode != 0:
+            return
+        for path in json.loads(res.stdout).get("envs", []):
+            name = os.path.basename(path)
+            if self.is_stale(name):
+                log.info(f"Removing superseded env: {name}")
+                subprocess.run(
+                    [self._build_exe(), "env", "remove", "-n", name, "-y", "-q"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
     def env_exists(self) -> bool:
         """
@@ -388,8 +474,10 @@ class VenvManager(EnvironmentManager):
 
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
-        self.env_name = self.generate_env_name()
-        self.env_path = os.path.join(model_directory, self.env_name)
+
+    @property
+    def env_path(self) -> str:
+        return os.path.join(self.model_directory, self.env_name)
 
     def create_environment(self, force=False):
         """
@@ -408,6 +496,14 @@ class VenvManager(EnvironmentManager):
             venv.EnvBuilder(with_pip=True, clear=True, symlinks=True).create(self.env_path)
             log.info(f"\tVirtual environment created: {self.env_name}")
             self.install_dependencies()
+            self.remove_stale()
+
+    def remove_stale(self) -> None:
+        """Removes the venvs of this model built from previous specs."""
+        for d in Path(self.model_directory).iterdir():
+            if self.is_stale(d.name) and (d / "pyvenv.cfg").exists():
+                log.info(f"Removing superseded virtual environment: {d.name}")
+                shutil.rmtree(d, ignore_errors=True)
 
     def env_exists(self) -> bool:
         """
@@ -481,7 +577,7 @@ class DockerManager(EnvironmentManager):
     """
 
     HASH_LABEL = "floatcsep.source_hash"
-    SKIP_DIRS = {"input", "forecasts", ".git"}
+    BUILD_FILES = None
 
     def __init__(self, base_name: str, model_directory: str) -> None:
         self.base_name = base_name.replace(" ", "_")
@@ -493,11 +589,6 @@ class DockerManager(EnvironmentManager):
 
         # Docker SDK client
         self.client = docker.from_env()
-
-    @cached_property
-    def build_hash(self) -> str:
-        """Source hash computed once, so files written by a run do not change it."""
-        return self.source_hash()
 
     @property
     def image_tag(self) -> str:
@@ -550,28 +641,6 @@ class DockerManager(EnvironmentManager):
                     log.error(f"[{self.base_name}][build error] {msg}")
                     raise RuntimeError(f"Docker build error: {msg}")
             log.info(f"[{self.base_name}] Successfully built '{self.image_tag}'")
-
-    def source_hash(self) -> str:
-        """
-        Hash of the model source files (paths and contents) used to build the image. The
-        ``input``, ``forecasts`` and ``.git`` folders are skipped, as floatCSEP writes into
-        them at run time.
-        """
-        root = Path(self.model_directory)
-        md5 = hashlib.md5()
-        for dirpath, dirs, files in os.walk(root):
-            if Path(dirpath) == root:
-                dirs[:] = [d for d in dirs if d not in self.SKIP_DIRS]
-            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
-            for fn in sorted(files):
-                path = Path(dirpath, fn)
-                if not path.is_file():
-                    continue
-                md5.update(path.relative_to(root).as_posix().encode())
-                with open(path, "rb") as f:
-                    for chunk in iter(lambda: f.read(1 << 20), b""):
-                        md5.update(chunk)
-        return md5.hexdigest()
 
     def env_exists(self) -> bool:
         """

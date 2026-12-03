@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 import venv
 from pathlib import Path
@@ -72,7 +73,8 @@ class TestCondaEnvironmentManager(unittest.TestCase):
     @patch("shutil.which", return_value="conda")
     def test_generate_env_name(self, mock_which, mock_run):
         manager = CondaManager("test_base", "/path/to/model")
-        expected_name = "test_base_" + hashlib.md5("/path/to/model".encode()).hexdigest()[:8]
+        dir_hash = hashlib.md5("/path/to/model".encode()).hexdigest()[:8]
+        expected_name = f"test_base_{dir_hash}_{manager.source_hash()[:12]}"
         self.assertEqual(manager.generate_env_name(), expected_name)
 
     #
@@ -91,6 +93,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("subprocess.Popen")
     @patch("subprocess.run")
@@ -109,7 +112,8 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
-    @patch.object(CondaManager, "install_dependencies", return_value=None)  # speed!
+    @patch.object(CondaManager, "remove_stale", return_value=None)
+    @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("yaml.safe_load", return_value={"dependencies": ["python=3.12", "numpy"]})
     @patch("builtins.open", new_callable=mock_open)
     @patch("os.path.exists", side_effect=lambda p: p.endswith("environment.yml"))
@@ -139,6 +143,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
     @patch.object(CondaManager, "detect_python_version", return_value="3.11")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("os.path.exists", return_value=False)
     @patch("subprocess.Popen")
@@ -174,6 +179,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
     @patch.object(CondaManager, "detect_python_version", return_value="3.12")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("yaml.safe_load", return_value={"dependencies": ["numpy"]})
     @patch("builtins.open", new_callable=mock_open)
@@ -207,6 +213,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("subprocess.Popen")
     @patch("subprocess.run")
@@ -697,3 +704,144 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEnvNameSourceHash(unittest.TestCase):
+
+    def setUp(self):
+        self.model_dir = tempfile.mkdtemp()
+        logging.disable(logging.CRITICAL)
+
+    def tearDown(self):
+        shutil.rmtree(self.model_dir, ignore_errors=True)
+        logging.disable(logging.NOTSET)
+
+    def write(self, rel, text="x"):
+        path = Path(self.model_dir, rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def name(self, cls=VenvManager, base="model"):
+        return cls(base, self.model_dir).env_name
+
+    def test_name_has_dir_and_source_hash(self):
+        self.write("setup.cfg", "[options]")
+        m = VenvManager("my model", self.model_dir)
+        dir_hash = hashlib.md5(self.model_dir.encode()).hexdigest()[:8]
+        self.assertEqual(m.env_name, f"my_model_{dir_hash}_{m.source_hash()[:12]}")
+        self.assertEqual(m.env_path, os.path.join(self.model_dir, m.env_name))
+
+    def test_conda_and_venv_names_match(self):
+        self.write("setup.cfg", "[options]")
+        with patch("shutil.which", return_value=None):
+            self.assertEqual(self.name(CondaManager), self.name(VenvManager))
+
+    def test_changed_specs_change_name(self):
+        name = self.name()
+        for f in (
+            "environment.yml",
+            "requirements.txt",
+            "requirements_dev.txt",
+            "setup.py",
+            "setup.cfg",
+            "pyproject.toml",
+        ):
+            self.write(f, "a")
+            self.assertNotEqual(self.name(), name, f)
+            name = self.name()
+            self.write(f, "b")
+            self.assertNotEqual(self.name(), name, f)
+            name = self.name()
+
+    def test_name_computed_after_source_is_fetched(self):
+        m = VenvManager("model", self.model_dir)
+        empty = VenvManager("model", self.model_dir).env_name
+        self.write("pyproject.toml", "[project]")
+        self.assertNotEqual(m.env_name, empty)
+        self.write("pyproject.toml", "[project]\nname = 'x'")
+        self.assertNotEqual(m.env_name, self.name())
+
+    def test_code_and_run_files_keep_name(self):
+        self.write("setup.cfg", "[options]")
+        name = self.name()
+        self.write("run.py", "print(1)")
+        self.write("pkg/__init__.py")
+        self.write("pkg/setup.cfg")
+        self.write("input/args.txt")
+        self.write("forecasts/f.csv")
+        self.write("store/params.json")
+        self.write("pkg.egg-info/PKG-INFO")
+        self.write(f"{name}/pyvenv.cfg")
+        self.assertEqual(self.name(), name)
+
+    def test_docker_hashes_whole_folder(self):
+        with patch("docker.from_env"):
+            def h():
+                return DockerManager("model", self.model_dir).source_hash()
+
+            self.write("Dockerfile", "FROM scratch")
+            self.write("pkg/__init__.py")
+            ref = h()
+            self.write("input/args.txt")
+            self.write("forecasts/f.csv")
+            self.write(".git/HEAD")
+            self.write("pkg/__pycache__/a.pyc")
+            self.write("pkg.egg-info/PKG-INFO")
+            self.write("venv/pyvenv.cfg")
+            self.write("venv/bin/python")
+            self.assertEqual(h(), ref)
+            self.write("run.py", "print(1)")
+            self.assertNotEqual(h(), ref)
+            ref = h()
+            self.write("pkg/input/a.py")
+            self.assertNotEqual(h(), ref)
+
+    def test_is_stale(self):
+        m = VenvManager("pymock", self.model_dir)
+        other = VenvManager("pymock_slow", self.model_dir)
+        self.assertFalse(m.is_stale(m.env_name))
+        self.assertTrue(m.is_stale(m.env_prefix))
+        self.assertTrue(m.is_stale(f"{m.env_prefix}_0123456789ab"))
+        self.assertFalse(m.is_stale(f"{m.env_prefix}_0123456789ab_x"))
+        self.assertFalse(m.is_stale(f"{m.env_prefix}_0123"))
+        self.assertFalse(m.is_stale(other.env_prefix))
+        self.assertFalse(m.is_stale(other.env_name))
+        self.assertFalse(m.is_stale("pymock"))
+
+    @patch("subprocess.run")
+    def test_conda_remove_stale(self, mock_run):
+        with patch("shutil.which", return_value="/bin/conda"):
+            m = CondaManager("model", self.model_dir)
+        keep = [m.env_name, "floatcsep", "other_" + m.env_prefix.split("_")[1]]
+        stale = [m.env_prefix, f"{m.env_prefix}_0123456789ab"]
+        envs = [f"/x/envs/{n}" for n in keep + stale]
+        mock_run.return_value = SimpleNamespace(
+            stdout=json.dumps({"envs": envs}), stderr="", returncode=0
+        )
+        with patch("shutil.which", return_value="/bin/conda"):
+            m.remove_stale()
+        removed = [c.args[0][4] for c in mock_run.call_args_list if "remove" in c.args[0]]
+        self.assertEqual(removed, stale)
+
+    @patch("subprocess.run")
+    def test_conda_remove_stale_list_fails(self, mock_run):
+        with patch("shutil.which", return_value="/bin/conda"):
+            m = CondaManager("model", self.model_dir)
+            mock_run.return_value = SimpleNamespace(stdout="", stderr="err", returncode=1)
+            m.remove_stale()
+        self.assertEqual(mock_run.call_count, 1)
+
+    def test_venv_remove_stale(self):
+        m = VenvManager("model", self.model_dir)
+        self.write("run.py")
+        self.write("setup.cfg", "[options]")
+        name = m.env_name
+        old = f"{m.env_prefix}_0123456789ab"
+        for d in (name, m.env_prefix, old):
+            self.write(f"{d}/pyvenv.cfg")
+        self.write(f"{m.env_prefix}_fedcba987654/data.txt")
+        m.remove_stale()
+        left = sorted(p.name for p in Path(self.model_dir).iterdir())
+        self.assertEqual(
+            left, sorted([name, f"{m.env_prefix}_fedcba987654", "run.py", "setup.cfg"])
+        )
