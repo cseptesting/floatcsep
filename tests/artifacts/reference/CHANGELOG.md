@@ -22,3 +22,8 @@ Log here every diff accepted as a bug fix, then freeze the case again.
   the centroid milliseconds.
 - case_h: ETAS pinned to 1c0413b (csep/v1.0.0 was rebuilt, 0de30f9 is no longer on a branch) and
   pymock to a35eb6a. Evaluations, forecasts and figures are identical to the previous freeze.
+
+## 2026-12-03: case_g and case_i refrozen (develop f9c9c00)
+
+- Both tutorials now use pymock v0.2.0 (`mag_compl: 3.5`), so their forecasts and evaluations
+  change. Not a bug fix: new model code. Reruns reproduce the new freeze.
