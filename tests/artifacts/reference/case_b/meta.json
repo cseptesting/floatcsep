@@ -1,0 +1,43 @@
+{
+  "frozen": "2026-12-03T00:32:13",
+  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "exit_code": 0,
+  "commits": {},
+  "catalog": null,
+  "files": {
+    "evaluations": [
+      "results/2010-01-01_2020-01-01/evaluations/CL-test_Model A.json",
+      "results/2010-01-01_2020-01-01/evaluations/CL-test_Model B.json",
+      "results/2010-01-01_2020-01-01/evaluations/CL-test_Model C.json",
+      "results/2010-01-01_2020-01-01/evaluations/CL-test_Model D.json",
+      "results/2010-01-01_2020-01-01/evaluations/M-test_Model A.json",
+      "results/2010-01-01_2020-01-01/evaluations/M-test_Model B.json",
+      "results/2010-01-01_2020-01-01/evaluations/M-test_Model C.json",
+      "results/2010-01-01_2020-01-01/evaluations/M-test_Model D.json",
+      "results/2010-01-01_2020-01-01/evaluations/N-test_Model A.json",
+      "results/2010-01-01_2020-01-01/evaluations/N-test_Model B.json",
+      "results/2010-01-01_2020-01-01/evaluations/N-test_Model C.json",
+      "results/2010-01-01_2020-01-01/evaluations/N-test_Model D.json",
+      "results/2010-01-01_2020-01-01/evaluations/S-test_Model A.json",
+      "results/2010-01-01_2020-01-01/evaluations/S-test_Model B.json",
+      "results/2010-01-01_2020-01-01/evaluations/S-test_Model C.json",
+      "results/2010-01-01_2020-01-01/evaluations/S-test_Model D.json",
+      "results/2010-01-01_2020-01-01/evaluations/T-test_Model A.json",
+      "results/2010-01-01_2020-01-01/evaluations/T-test_Model B.json",
+      "results/2010-01-01_2020-01-01/evaluations/T-test_Model C.json",
+      "results/2010-01-01_2020-01-01/evaluations/T-test_Model D.json"
+    ],
+    "forecasts": [],
+    "figures": [
+      "results/2010-01-01_2020-01-01/figures/CL-test.png",
+      "results/2010-01-01_2020-01-01/figures/M-test.png",
+      "results/2010-01-01_2020-01-01/figures/N-test.png",
+      "results/2010-01-01_2020-01-01/figures/S-test.png",
+      "results/2010-01-01_2020-01-01/figures/T-test.png"
+    ],
+    "catalogs": [
+      "results/catalog.json",
+      "results/catalog.png"
+    ]
+  }
+}

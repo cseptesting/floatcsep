@@ -1,0 +1,33 @@
+{
+  "frozen": "2026-12-03T01:08:52",
+  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "exit_code": 0,
+  "commits": {
+    "etas": "0de30f9650254fe41bcd72df0e50c21dfbbf168f",
+    "Poisson Mock": "cf699f074cc9978fa6a0439d3770e42caba18db6",
+    "Negbinom Mock": "cf699f074cc9978fa6a0439d3770e42caba18db6"
+  },
+  "catalog": null,
+  "files": {
+    "evaluations": [
+      "results/2016-08-25_2016-08-26/evaluations/Catalog_N-test_Negbinom Mock.json",
+      "results/2016-08-25_2016-08-26/evaluations/Catalog_N-test_Poisson Mock.json",
+      "results/2016-08-25_2016-08-26/evaluations/Catalog_N-test_etas.json"
+    ],
+    "forecasts": [
+      "models/etas/forecasts/etas_2016-08-25_2016-08-26.csv",
+      "models/pymock_poisson/forecasts/pymock_2016-08-25_2016-08-26.csv",
+      "models/pymock_nb/forecasts/pymock_2016-08-25_2016-08-26.csv"
+    ],
+    "figures": [
+      "results/2016-08-25_2016-08-26/figures/Catalog_N-test.png",
+      "results/2016-08-25_2016-08-26/figures/Catalog_N-test_Negbinom Mock.png",
+      "results/2016-08-25_2016-08-26/figures/Catalog_N-test_Poisson Mock.png",
+      "results/2016-08-25_2016-08-26/figures/Catalog_N-test_etas.png"
+    ],
+    "catalogs": [
+      "results/catalog.csv",
+      "results/catalog.png"
+    ]
+  }
+}

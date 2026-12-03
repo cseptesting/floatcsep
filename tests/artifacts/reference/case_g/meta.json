@@ -1,0 +1,29 @@
+{
+  "frozen": "2026-12-03T01:04:43",
+  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "exit_code": 0,
+  "commits": {},
+  "catalog": null,
+  "files": {
+    "evaluations": [
+      "results/2012-05-23_2012-05-30/evaluations/Catalog_N-test_pymock.json",
+      "results/2012-05-30_2012-06-06/evaluations/Catalog_N-test_pymock.json",
+      "results/2012-06-06_2012-06-13/evaluations/Catalog_N-test_pymock.json",
+      "results/2012-06-13_2012-06-20/evaluations/Catalog_N-test_pymock.json"
+    ],
+    "forecasts": [
+      "pymock/forecasts/pymock_2012-05-23_2012-05-30.csv",
+      "pymock/forecasts/pymock_2012-05-30_2012-06-06.csv",
+      "pymock/forecasts/pymock_2012-06-06_2012-06-13.csv",
+      "pymock/forecasts/pymock_2012-06-13_2012-06-20.csv"
+    ],
+    "figures": [
+      "results/2012-06-13_2012-06-20/figures/Catalog_N-test.png",
+      "results/2012-06-13_2012-06-20/figures/Catalog_N-test_pymock.png"
+    ],
+    "catalogs": [
+      "results/catalog.csv",
+      "results/catalog.png"
+    ]
+  }
+}
