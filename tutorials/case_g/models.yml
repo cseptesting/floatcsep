@@ -4,5 +4,6 @@
     func_kwargs:
       n_sims: 100
       mag_min: 3.5
+      mag_compl: 3.5
       seed: 23
     build: conda

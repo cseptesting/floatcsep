@@ -4,6 +4,7 @@
     func_kwargs:
       n_sims: 1000
       mag_min: 3.5
+      mag_compl: 3.5
     build: docker
 - pymock_slow:
     path: pymock_slow
@@ -12,4 +13,5 @@
     func_kwargs:
       n_sims: 1000
       mag_min: 3.5
+      mag_compl: 3.5
     build: docker
