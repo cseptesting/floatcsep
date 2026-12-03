@@ -1,13 +1,39 @@
 {
-  "frozen": "2026-12-03T00:33:57",
-  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
-  "exit_code": 1,
+  "frozen": "2026-12-03T05:20:08",
+  "floatcsep_commit": "1a7d264ec4fb76d81b2e37719c7a93ec83b43251",
+  "exit_code": 0,
   "commits": {},
-  "catalog": null,
+  "catalog": "catalog.json",
   "files": {
-    "evaluations": [],
+    "evaluations": [
+      "results/2020-01-01_2021-01-01/evaluations/Matrix T_TEAM@N10L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Matrix T_TEAM@N25L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Matrix T_TEAM@N50L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Matrix T_WHEEL@N10L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Matrix T_WHEEL@N25L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Matrix T_WHEEL@N50L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson S_TEAM@N10L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson S_TEAM@N25L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson S_TEAM@N50L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson S_WHEEL@N10L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson S_WHEEL@N25L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson S_WHEEL@N50L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson T_TEAM@N10L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson T_TEAM@N25L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson T_TEAM@N50L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson T_WHEEL@N10L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson T_WHEEL@N25L11.json",
+      "results/2020-01-01_2021-01-01/evaluations/Poisson T_WHEEL@N50L11.json"
+    ],
     "forecasts": [],
-    "figures": [],
-    "catalogs": []
+    "figures": [
+      "results/2020-01-01_2021-01-01/figures/Matrix T.png",
+      "results/2020-01-01_2021-01-01/figures/Poisson S.png",
+      "results/2020-01-01_2021-01-01/figures/Poisson T.png"
+    ],
+    "catalogs": [
+      "results/catalog.json",
+      "results/catalog.png"
+    ]
   }
 }

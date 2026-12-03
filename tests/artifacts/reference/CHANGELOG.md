@@ -13,3 +13,12 @@ Log here every diff accepted as a bug fix, then freeze the case again.
 - case_e: `query_bsi` returns 0 events in pycsep 0.8.0 (INGV now rejects `offset=0`), and
   plotting the empty catalog crashes. Frozen with a BSI catalog fetched with `offset=1`
   (`case_e/catalog.json`, 35 events).
+
+## 2026-12-03: case_d and case_h refrozen (develop 1a7d264, pycsep 0.8.1)
+
+- case_d: runs again with pycsep 0.8.1, whose `query_gcmt` reads the GCMT NDK files. Frozen with
+  the queried catalog (`case_d/catalog.json`, 87 events): the 86 events of the old IRIS catalog
+  plus C202001070605A (Mw 6.3), which IRIS was missing. Event ids are GCMT names, times keep
+  the centroid milliseconds.
+- case_h: ETAS pinned to 1c0413b (csep/v1.0.0 was rebuilt, 0de30f9 is no longer on a branch) and
+  pymock to a35eb6a. Evaluations, forecasts and figures are identical to the previous freeze.

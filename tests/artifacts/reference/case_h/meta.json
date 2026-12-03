@@ -1,11 +1,11 @@
 {
-  "frozen": "2026-12-03T01:08:52",
-  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "frozen": "2026-12-03T04:36:41",
+  "floatcsep_commit": "1a7d264ec4fb76d81b2e37719c7a93ec83b43251",
   "exit_code": 0,
   "commits": {
-    "etas": "0de30f9650254fe41bcd72df0e50c21dfbbf168f",
-    "Poisson Mock": "cf699f074cc9978fa6a0439d3770e42caba18db6",
-    "Negbinom Mock": "cf699f074cc9978fa6a0439d3770e42caba18db6"
+    "etas": "1c0413b73069cd547c681511ed8c5fc221d95424",
+    "Poisson Mock": "a35eb6ac60b8dd54fb8ca66ae98d76974948b675",
+    "Negbinom Mock": "a35eb6ac60b8dd54fb8ca66ae98d76974948b675"
   },
   "catalog": null,
   "files": {
