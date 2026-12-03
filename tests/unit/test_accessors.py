@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import shutil
 import socket
@@ -6,7 +8,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-from floatcsep.utils.accessors import from_zenodo, from_git, check_hash
+
+import requests
+
+from floatcsep.utils.accessors import from_zenodo, from_git, check_hash, TRIES
 
 
 def has_git():
@@ -64,56 +69,142 @@ def make_local_git_repo() -> Path:
     return tmp
 
 
-root_dir = os.path.dirname(os.path.abspath(__file__))
+def online():
+    return os.environ.get("FLOATCSEP_ONLINE") == "1"
 
 
-def zenodo_dir():
-    data_dir = os.path.join(root_dir, "../artifacts", "zenodo")
-    return data_dir
+def response(status=200, body=b"", data=None, headers=None):
+    r = requests.Response()
+    r.status_code = status
+    r.url = "https://zenodo.org/mock"
+    r.reason = "mock"
+    r._content = json.dumps(data).encode() if data is not None else body
+    r._content_consumed = True
+    r.headers.update(headers or {})
+    return r
 
 
+def record(files):
+    return {
+        "files": [
+            {
+                "key": k,
+                "size": len(v),
+                "checksum": f"md5:{hashlib.md5(v).hexdigest()}",
+                "links": {"self": f"https://zenodo.org/api/records/1/files/{k}/content"},
+            }
+            for k, v in files.items()
+        ]
+    }
+
+
+@mock.patch("floatcsep.utils.accessors.time.sleep")
+@mock.patch("floatcsep.utils.accessors.requests.get")
 class TestZenodoGetter(unittest.TestCase):
 
-    @classmethod
-    def setUpClass(cls) -> None:
-        os.makedirs(zenodo_dir(), exist_ok=True)
-        cls._txt = os.path.join(zenodo_dir(), "dummy.txt")
-        cls._tar = os.path.join(zenodo_dir(), "dummy.tar")
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.files = {"a.csv": b"1,2,3\n", "b.txt": b"test"}
+        self.meta = response(data=record(self.files))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def content(self, key):
+        return response(body=self.files[key])
+
+    def assert_files(self, keys=None):
+        for k in keys or self.files:
+            with open(os.path.join(self.dir, k), "rb") as f:
+                self.assertEqual(f.read(), self.files[k])
+        self.assertFalse([f for f in os.listdir(self.dir) if f.endswith(".part")])
+
+    def test_download(self, get, sleep):
+        get.side_effect = [self.meta, self.content("a.csv"), self.content("b.txt")]
+        from_zenodo(1, self.dir)
+        self.assert_files()
+        self.assertEqual(get.call_count, 3)
+        sleep.assert_not_called()
+
+    def test_keys(self, get, sleep):
+        get.side_effect = [self.meta, self.content("b.txt")]
+        from_zenodo(1, self.dir, keys=["b.txt"])
+        self.assert_files(["b.txt"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "a.csv")))
+
+    def test_missing_key(self, get, sleep):
+        get.side_effect = [self.meta]
+        with self.assertRaises(FileNotFoundError):
+            from_zenodo(1, self.dir, keys=["c.csv"])
+
+    def test_existing_files_skipped(self, get, sleep):
+        for k, v in self.files.items():
+            with open(os.path.join(self.dir, k), "wb") as f:
+                f.write(v)
+        get.side_effect = [self.meta]
+        from_zenodo(1, self.dir)
+        self.assertEqual(get.call_count, 1)
+
+    def test_retry_timeout_and_status(self, get, sleep):
+        get.side_effect = [
+            requests.ReadTimeout(),
+            response(503, headers={"Retry-After": "40"}),
+            self.meta,
+            requests.ConnectionError(),
+            self.content("b.txt"),
+        ]
+        from_zenodo(1, self.dir, keys=["b.txt"])
+        self.assert_files(["b.txt"])
+        self.assertEqual(sleep.call_count, 3)
+        self.assertGreaterEqual(sleep.call_args_list[1].args[0], 40)
+
+    def test_retry_checksum(self, get, sleep):
+        get.side_effect = [self.meta, response(body=b"corrupt"), self.content("b.txt")]
+        from_zenodo(1, self.dir, keys=["b.txt"])
+        self.assert_files(["b.txt"])
+
+    def test_give_up(self, get, sleep):
+        get.side_effect = [self.meta] + [requests.ReadTimeout()] * TRIES
+        with self.assertRaises(RuntimeError):
+            from_zenodo(1, self.dir, keys=["b.txt"])
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_blocked(self, get, sleep):
+        get.side_effect = [response(403, body=b"<html>unusual traffic</html>")]
+        with self.assertRaises(RuntimeError):
+            from_zenodo(1, self.dir)
+        self.assertEqual(get.call_count, 1)
+
+    def test_not_found(self, get, sleep):
+        get.side_effect = [response(404)]
+        with self.assertRaises(requests.HTTPError):
+            from_zenodo(1, self.dir)
+
+    def test_cache(self, get, sleep):
+        cache = os.path.join(self.dir, "cache")
+        dest = os.path.join(self.dir, "model")
+        get.side_effect = [self.meta, self.content("a.csv"), self.content("b.txt")]
+        with mock.patch.dict(os.environ, {"FLOATCSEP_ZENODO_CACHE": cache}):
+            from_zenodo(1, dest)
+            shutil.rmtree(dest)
+            from_zenodo(1, dest)
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual(sorted(os.listdir(dest)), sorted(self.files))
+        self.assertTrue(os.path.isfile(os.path.join(cache, "1", "record.json")))
+
+
+@unittest.skipUnless(online(), "Live Zenodo test: set FLOATCSEP_ONLINE=1")
+class TestZenodoLive(unittest.TestCase):
 
     def test_zenodo_query(self):
-        try:
-            if os.path.isfile(self._txt) and os.path.isfile(self._tar):
-                exp, got = check_hash(self._tar, "md5:17f80d606ff085751998ac4050cc614c")
-                if exp == got:
-                    self._assert_files_ok()
-                    return
-            try:
-                from_zenodo(4739912, zenodo_dir(), keys=["dummy.txt", "dummy.tar"])
-            except Exception as e:
-                self.skipTest(f"Zenodo flaky/unavailable: {e!r}")
-
-            self._assert_files_ok()
-        except Exception as e:
-            self.skipTest(f"Skipping Zenodo test: {e!r}")
-
-    def _assert_files_ok(self):
-        self.assertTrue(os.path.isfile(self._txt))
-        self.assertTrue(os.path.isfile(self._tar))
-        with open(self._txt, "r") as dummy:
-            self.assertEqual(dummy.readline(), "test")
-        exp, got = check_hash(self._tar, "md5:17f80d606ff085751998ac4050cc614c")
-        self.assertEqual(exp, got)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        for fn in ("dummy.txt", "dummy.tar"):
-            fp = os.path.join(zenodo_dir(), fn)
-            if os.path.exists(fp):
-                os.remove(fp)
-        try:
-            os.rmdir(zenodo_dir())
-        except OSError:
-            pass
+        with tempfile.TemporaryDirectory() as d:
+            from_zenodo(4739912, d, keys=["dummy.txt", "dummy.tar"])
+            with open(os.path.join(d, "dummy.txt")) as f:
+                self.assertEqual(f.readline(), "test")
+            exp, got = check_hash(
+                os.path.join(d, "dummy.tar"), "md5:17f80d606ff085751998ac4050cc614c"
+            )
+            self.assertEqual(exp, got)
 
 
 @unittest.skipUnless(has_git(), "git executable not available")
