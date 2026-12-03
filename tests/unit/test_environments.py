@@ -529,7 +529,9 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
     def test_init(self):
         self.assertEqual(self.manager.base_name, "My_Model")
-        self.assertEqual(self.manager.image_tag, "my_model_image")
+        self.assertEqual(
+            self.manager.image_tag, f"my_model:{self.manager.source_hash()[:12]}"
+        )
         self.assertEqual(self.manager.container_name, "my_model_container")
         self.mock_from_env.assert_called_once()
         self.assertIs(self.manager.client, self.mock_client)
@@ -569,30 +571,33 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
     def test_create_environment_skips_when_exists_and_not_forced(self):
         self.manager.env_exists = MagicMock(return_value=True)
-        self.mock_client.images.get.return_value.labels = {
-            DockerManager.HASH_LABEL: self.manager.source_hash()
-        }
         self.manager.create_environment(force=False)
         self.mock_client.images.remove.assert_not_called()
         self.mock_client.api.build.assert_not_called()
 
-    def test_create_environment_rebuilds_when_source_changed(self):
-        self.manager.env_exists = MagicMock(return_value=True)
-        self.mock_client.images.get.return_value.labels = {DockerManager.HASH_LABEL: "old"}
-        self.mock_client.api.build.return_value = [{"stream": ""}]
-        self.manager.create_environment(force=False)
-        self.mock_client.api.build.assert_called_once()
-        self.assertEqual(
-            self.mock_client.api.build.call_args.kwargs["labels"],
-            {DockerManager.HASH_LABEL: self.manager.source_hash()},
-        )
+    def test_image_tag_unique_per_source(self):
+        other_dir = "/tmp/test_model_other"
+        os.makedirs(other_dir, exist_ok=True)
+        with open(os.path.join(other_dir, "Dockerfile"), "w") as f:
+            f.write("FROM scratch\nCMD run\n")
+        try:
+            same = DockerManager("My Model", self.model_dir)
+            other = DockerManager("My Model", other_dir)
+            self.assertEqual(same.image_tag, self.manager.image_tag)
+            self.assertNotEqual(other.image_tag, self.manager.image_tag)
+        finally:
+            shutil.rmtree(other_dir, ignore_errors=True)
 
-    def test_create_environment_rebuilds_unlabelled_image(self):
-        self.manager.env_exists = MagicMock(return_value=True)
-        self.mock_client.images.get.return_value.labels = {}
-        self.mock_client.api.build.return_value = [{"stream": ""}]
-        self.manager.create_environment(force=False)
-        self.mock_client.api.build.assert_called_once()
+    def test_image_tag_fixed_after_first_use(self):
+        tag = self.manager.image_tag
+        with open(os.path.join(self.model_dir, "run.log"), "w") as f:
+            f.write("written at run time")
+        self.assertEqual(self.manager.image_tag, tag)
+        self.assertNotEqual(DockerManager("My Model", self.model_dir).image_tag, tag)
+
+    def test_image_tag_sanitized(self):
+        m = DockerManager("ETAS (v2)+", self.model_dir)
+        self.assertRegex(m.image_tag, r"^etas__v2:[0-9a-f]{12}$")
 
     def test_source_hash(self):
         h = self.manager.source_hash()
@@ -610,12 +615,6 @@ class TestDockerManagerWithSDK(unittest.TestCase):
         with open(os.path.join(self.model_dir, "Dockerfile"), "a") as f:
             f.write("CMD run\n")
         self.assertNotEqual(h2, self.manager.source_hash())
-
-    def test_image_hash(self):
-        self.mock_client.images.get.return_value.labels = {DockerManager.HASH_LABEL: "abc"}
-        self.assertEqual(self.manager.image_hash(), "abc")
-        self.mock_client.images.get.side_effect = ImageNotFound("not found")
-        self.assertIsNone(self.manager.image_hash())
 
     def test_create_environment_force(self):
         self.manager.env_exists = MagicMock(return_value=True)

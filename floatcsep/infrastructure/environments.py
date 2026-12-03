@@ -10,6 +10,7 @@ import subprocess
 import sys
 import venv
 from collections import deque
+from functools import cached_property
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Union, List
@@ -486,13 +487,26 @@ class DockerManager(EnvironmentManager):
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
 
-        # use a lower-case slug for tags
-        slug = self.base_name.lower()
-        self.image_tag = f"{slug}_image"
+        slug = re.sub(r"[^a-z0-9._-]", "_", self.base_name.lower()).strip("._-") or "model"
+        self.slug = slug
         self.container_name = f"{slug}_container"
 
         # Docker SDK client
         self.client = docker.from_env()
+
+    @cached_property
+    def build_hash(self) -> str:
+        """Source hash computed once, so files written by a run do not change it."""
+        return self.source_hash()
+
+    @property
+    def image_tag(self) -> str:
+        """
+        Image reference ``{slug}:{hash}``, unique per model source. Models sharing a name but
+        built from different sources get different images, and a changed source gets a new
+        image.
+        """
+        return f"{self.slug}:{self.build_hash[:12]}"
 
     def create_environment(self, force: bool = False) -> None:
         """
@@ -506,12 +520,6 @@ class DockerManager(EnvironmentManager):
                 self.client.images.remove(self.image_tag, force=True)
             except APIError as e:
                 log.warning(f"[{self.base_name}] Could not remove image: {e}")
-
-        # Rebuild if the image is missing, forced, or built from another source
-        source_hash = self.source_hash()
-        if not force and self.env_exists() and self.image_hash() != source_hash:
-            log.info(f"[{self.base_name}] Model source changed, rebuilding '{self.image_tag}'")
-            force = True
 
         if force or not self.env_exists():
             build_path = os.path.abspath(self.model_directory)
@@ -528,7 +536,7 @@ class DockerManager(EnvironmentManager):
                 rm=True,
                 decode=True,
                 buildargs=build_args,
-                labels={self.HASH_LABEL: source_hash},
+                labels={self.HASH_LABEL: self.build_hash},
                 nocache=False,  # todo: create model arg for --no-cache
             )
 
@@ -564,14 +572,6 @@ class DockerManager(EnvironmentManager):
                     for chunk in iter(lambda: f.read(1 << 20), b""):
                         md5.update(chunk)
         return md5.hexdigest()
-
-    def image_hash(self) -> Union[str, None]:
-        """Source hash stored in the image label, None if missing."""
-        try:
-            labels = self.client.images.get(self.image_tag).labels or {}
-        except ImageNotFound:
-            return None
-        return labels.get(self.HASH_LABEL)
 
     def env_exists(self) -> bool:
         """
