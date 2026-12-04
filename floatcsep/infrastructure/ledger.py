@@ -5,9 +5,15 @@ import os
 import socket
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Sequence
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 log = logging.getLogger("floatLogger")
 
@@ -236,3 +242,26 @@ class Ledger:
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+@contextmanager
+def run_lock(run_dir):
+    """
+    Holds ``<run_dir>/.lock`` while a run writes its results, so that two runs of the same
+    experiment (e.g. a scheduled run starting while the previous one is still going) never
+    write the same folder at once. The second run stops with an error.
+    """
+    path = Path(run_dir, ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    with open(path, "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"Another run is using {run_dir}; try again when it ends") from None
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)

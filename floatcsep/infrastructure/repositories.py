@@ -8,7 +8,7 @@ from collections import OrderedDict
 from abc import ABC, abstractmethod
 from os.path import isfile, exists
 from pathlib import Path
-from typing import Sequence, Union, List, TYPE_CHECKING, Callable
+from typing import Sequence, Union, List, TYPE_CHECKING, Callable, Optional
 
 import csep
 import numpy
@@ -59,7 +59,8 @@ class CatalogRepository:
         self.cat_path = None
         self.source = None
         self.query = False
-        self.refresh = "never"
+        self.mode = "fixed"
+        self.snapshot = None
         self._catalog = None
         self.registry = registry
         self.time_config = {}
@@ -156,21 +157,26 @@ class CatalogRepository:
     def catalog(self, cat: Union[Callable, CSEPCatalog, str, dict]) -> None:
         """
         Sets the catalog source: a file, a query function (e.g. ``query_bsi``) or a
-        :class:`~csep.core.catalogs.CSEPCatalog`. A query can be given as
-        ``{source: query_bsi, refresh: never|per_run}``: with ``never`` (default) the catalog is
-        queried once and the stored ``catalog.json`` is used afterwards, so plotting, export
-        and reproduce never query the network; with ``per_run`` every run queries it again and
-        keeps a snapshot in ``<run_dir>/catalogs``.
+        :class:`~csep.core.catalogs.CSEPCatalog`, optionally as ``{source: ..., mode: ...}``.
+
+        * ``mode: fixed`` (default): one catalog for the whole experiment. A query is made
+          once and stored as ``catalog.json``; setting up, plotting or exporting an experiment
+          never queries the network.
+        * ``mode: incremental``: each run reads the source again (query or file) and, if its
+          content changed, keeps it as a new snapshot in ``<run_dir>/catalogs``. The latest
+          snapshot is the experiment catalog, and it covers up to the time it was taken (see
+          :meth:`update` and :attr:`coverage`).
         """
-        self.refresh = "never"
+        self.mode = "fixed"
         if isinstance(cat, dict):
-            self.refresh = cat.get("refresh", "never")
+            self.mode = cat.get("mode", "fixed")
             cat = cat.get("source")
-        if self.refresh not in ("never", "per_run"):
-            raise ValueError(f"catalog refresh must be 'never' or 'per_run', not {self.refresh}")
+        if self.mode not in ("fixed", "incremental"):
+            raise ValueError(f"catalog mode must be 'fixed' or 'incremental', not {self.mode}")
         self.source = cat
         self._catalog = None
         self.query = False
+        self.snapshot = None
         if cat is None:
             self.cat_path = None
         elif isinstance(cat, CSEPCatalog):
@@ -187,27 +193,75 @@ class CatalogRepository:
             self.cat_path = self.registry.rel("catalog.json")
             self.name = cat if isinstance(cat, str) else getattr(cat, "__name__", "catalog")
             log.info(f"\tCatalog: '{self.name}', stored at '{self.cat_path}'")
+        if self.mode == "incremental":
+            snaps = self.snapshots()
+            if snaps:
+                self.snapshot = snaps[-1]
+                self.cat_path = self.registry.rel(snaps[-1])
 
-    def load(self, refresh: bool = False) -> CSEPCatalog:
-        """
-        Reads the main catalog. A query catalog is queried if it was never stored, if
-        ``refresh`` is set and the catalog refresh is ``per_run``.
+    def snapshots(self) -> list:
+        """Stored snapshots of an incremental catalog, oldest first."""
+        folder = Path(self.registry.run_dir, "catalogs")
+        return sorted(folder.glob("catalog_*.json")) if folder.is_dir() else []
 
-        Args:
-            refresh: Query again a ``per_run`` catalog (done once at the start of a run).
+    @property
+    def coverage(self) -> Optional[datetime.datetime]:
         """
+        Time up to which the catalog is taken as complete: the time of the latest snapshot of
+        an incremental catalog (UTC, naive), or None (no limit) for a fixed catalog.
+        """
+        if self.mode != "incremental" or self.snapshot is None:
+            return None
+        stamp = Path(self.snapshot).stem.split("_")[1]
+        return datetime.datetime.strptime(stamp, "%Y%m%dT%H%M%S")
+
+    def fetch(self) -> CSEPCatalog:
+        if self.query:
+            return parse_csep_func(self.source)(catalog_id="catalog", **self.query_bounds())
+        path = self.registry.abs(self.source)
+        try:
+            return CatalogParser.json(path)
+        except json.JSONDecodeError:
+            return csep.load_catalog(path)
+
+    def update(self) -> bool:
+        """
+        Reads the source of an incremental catalog again and keeps it as a new snapshot if its
+        events differ from the latest one. Does nothing for a fixed catalog.
+
+        Returns:
+            Whether a new snapshot was taken.
+        """
+        if self.mode != "incremental" or self.source is None:
+            return False
+        cat = self.fetch()
+        if self.snapshot is not None:
+            last = CatalogParser.json(self.snapshot)
+            if last.data.dtype == cat.data.dtype and last.data.tobytes() == cat.data.tobytes():
+                log.info("No new catalog: the source has not changed since the last snapshot")
+                return False
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
+        snap = Path(self.registry.run_dir, "catalogs", f"catalog_{stamp}.json")
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        CatalogSerializer.json(catalog=cat, filename=snap)
+        self.snapshot, self.cat_path, self._catalog = snap, self.registry.rel(snap), cat
+        log.info(f"New catalog snapshot {self.cat_path}: {cat.get_number_of_events()} events")
+        return True
+
+    def load(self) -> CSEPCatalog:
+        """
+        Reads the experiment catalog: the stored file or snapshot. A fixed query catalog is
+        queried only if it was never stored.
+        """
+        if self.mode == "incremental" and self.snapshot is None:
+            self.update()
+            return self._catalog
         path = self.registry.abs(self.cat_path)
-        if self.query and (not isfile(path) or (refresh and self.refresh == "per_run")):
-            bounds = self.query_bounds()
-            self._catalog = parse_csep_func(self.source)(catalog_id="catalog", **bounds)
+        if self.query and self.mode == "fixed" and not isfile(path):
+            self._catalog = self.fetch()
             CatalogSerializer.json(catalog=self._catalog, filename=path)
             log.info(f"\tCatalog: stored '{self.cat_path}' from '{self.name}'")
-            if self.refresh == "per_run":
-                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-                snap = Path(self.registry.run_dir, "catalogs", f"catalog_{stamp}.json")
-                snap.parent.mkdir(parents=True, exist_ok=True)
-                CatalogSerializer.json(catalog=self._catalog, filename=snap)
-        elif self._catalog is None or refresh:
+        else:
             try:
                 self._catalog = CatalogParser.json(path)
             except json.JSONDecodeError:
@@ -235,7 +289,10 @@ class CatalogRepository:
             depth_max = max(depth_max, inp["depth_max"])
         bounds = {
             "start_time": start,
-            "end_time": max([item for sublist in self.time_windows for item in sublist]),
+            "end_time": min(
+                max([item for sublist in self.time_windows for item in sublist]),
+                datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+            ),
             "min_magnitude": mag_min,
             "max_depth": depth_max,
         }

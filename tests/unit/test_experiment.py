@@ -286,6 +286,7 @@ class TestExperiment(TestCase):
         m.create_forecast.side_effect = [RuntimeError("model crashed"), None]
         exp.models = [m]
         exp.catalog_repo = MagicMock()
+        exp.catalog_repo.coverage = None
         exp.registry = MagicMock()
         exp.set_tasks()
 
@@ -361,11 +362,16 @@ class TestExperiment(TestCase):
         t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = "N", "consistency", None, False, {}
         t.fingerprint.return_value = {}
         w = ["2020-01-01_2020-01-02", "2020-01-02_2020-01-03"]
-        g = plan_tasks(w, [m], [t], MagicMock(), now=dt.datetime(2020, 1, 3, 12),
-                       latency=dt.timedelta(days=1))
+        m.func = "run"
+        g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=dt.datetime(2020, 1, 2, 12))
         self.assertIn(("evaluation", "a", w[0], "N"), g.tasks)
-        self.assertEqual(g.pending, [("evaluation", "a", w[1], "N")])
         self.assertIn(("forecast", "a", w[1], None), g.tasks)
+        self.assertEqual(
+            g.pending, [("test_catalog", None, w[1], None), ("evaluation", "a", w[1], "N")]
+        )
+        g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=dt.datetime(2020, 1, 1, 12))
+        self.assertNotIn(("forecast", "a", w[1], None), g.tasks)
+        self.assertIn(("input_catalog", None, w[1], None), g.pending)
 
     def test_plan_tasks_seeds(self):
         m = MagicMock(spec=TimeDependentModel)

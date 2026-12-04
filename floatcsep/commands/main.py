@@ -7,7 +7,7 @@ import yaml
 
 from floatcsep import __version__
 from floatcsep.experiment import Experiment, ExperimentComparison
-from floatcsep.infrastructure.ledger import Ledger
+from floatcsep.infrastructure.ledger import Ledger, run_lock
 from floatcsep.infrastructure.logger import setup_logger, set_console_log_level
 from floatcsep.postprocess.plot_handler import (
     plot_results,
@@ -83,17 +83,18 @@ def run(config: str, **kwargs) -> None:
     """
     log.info(f"floatCSEP v{__version__} | Run")
     exp = Experiment.from_yml(config_yml=config, **kwargs)
-    exp.stage_models()
-    exp.set_tasks()
-    exp.run()
+    with run_lock(exp.registry.run_dir):
+        exp.stage_models()
+        exp.set_tasks()
+        exp.run()
 
-    plot_catalogs(experiment=exp)
-    plot_forecasts(experiment=exp)
-    plot_results(experiment=exp)
-    plot_custom(experiment=exp)
+        plot_catalogs(experiment=exp)
+        plot_forecasts(experiment=exp)
+        plot_results(experiment=exp)
+        plot_custom(experiment=exp)
 
-    generate_report(experiment=exp)
-    exp.make_repr()
+        generate_report(experiment=exp)
+        exp.make_repr()
 
     log.info("Finalized")
     log.debug("-------- END OF RUN --------")
@@ -343,12 +344,6 @@ def floatcsep() -> None:
         "--rerun-stale",
         action="store_true",
         help="Rerun tasks whose inputs changed since they ran (see `floatcsep status`)",
-    )
-    parser.add_argument(
-        "--now",
-        type=str,
-        help="Current time of an operational run (ISO, or 'now'): windows that end later,"
-        " plus the configured latency, are not evaluated yet",
     )
     parser.add_argument("-o", "--out", type=str, help="Dashboard output folder (export/serve)")
     parser.add_argument("-p", "--port", type=int, help="Port for `serve` (default 8765)")

@@ -69,7 +69,6 @@ EXPERIMENT = {
     "rerun_stale",
     "concurrent_tasks",
     "executor",
-    "now",
     "latency",
     *TIME,
     *REGION,
@@ -134,7 +133,6 @@ TYPES = {
         "tests": (str, list),
         "test_config": (str, list),
         "postprocess": dict,
-        "now": DATE,
         "latency": (str, *NUM),
     },
     "time_config": {

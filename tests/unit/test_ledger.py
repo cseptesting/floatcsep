@@ -124,5 +124,16 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(ledger.get(("evaluation", "m", "w", "N"))["status"], "done")
 
 
+    def test_run_lock(self):
+        from floatcsep.infrastructure.ledger import run_lock
+
+        with run_lock(self.root):
+            with self.assertRaisesRegex(RuntimeError, "Another run"):
+                with run_lock(self.root):
+                    pass
+        with run_lock(self.root):
+            pass
+
+
 if __name__ == "__main__":
     unittest.main()

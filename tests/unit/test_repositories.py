@@ -283,30 +283,43 @@ class TestCatalogRepository(unittest.TestCase):
         mock_reader.assert_not_called()
         self.assertEqual(self.catalog_repo.catalog, "csep catalog")
 
-    def test_query_refresh(self):
-        calls = []
+    def test_catalog_modes(self):
+        calls, events = [], [(b"1", 0, 1.0, 1.0, 1.0, 4.0)]
+        dtype = CSEPCatalog.dtype
 
         def query(catalog_id=None, **bounds):
             calls.append(1)
-            return CSEPCatalog(data=[], catalog_id=catalog_id)
+            return CSEPCatalog(data=numpy.array(events, dtype=dtype), catalog_id=catalog_id)
 
         with tempfile.TemporaryDirectory() as tmp:
             registry = MagicMock()
             registry.abs.side_effect = lambda *p: os.path.join(tmp, *[str(i) for i in p if i])
             registry.rel.side_effect = lambda p: p
             registry.run_dir = os.path.join(tmp, "results")
-            for refresh, n in (("never", 1), ("per_run", 2)):
+            with patch.object(CatalogRepository, "query_bounds", return_value={}):
+                fixed = CatalogRepository(registry)
+                fixed.set_main_catalog({"source": query}, {}, {})
+                self.assertEqual(calls, [])
+                fixed.load(), fixed.update(), fixed.load()
+                self.assertEqual((len(calls), fixed.coverage), (1, None))
+
                 calls.clear()
-                for f in Path(tmp).glob("*.json"):
-                    f.unlink()
-                repo = CatalogRepository(registry)
-                with patch.object(CatalogRepository, "query_bounds", return_value={}):
-                    repo.set_main_catalog({"source": query, "refresh": refresh}, {}, {})
-                    self.assertEqual(calls, [])
-                    repo.load(refresh=True)
-                    repo.load(refresh=True)
-                self.assertEqual(len(calls), n)
-            self.assertEqual(len(list(Path(tmp, "results", "catalogs").glob("catalog_*.json"))), 1)
+                inc = CatalogRepository(registry)
+                inc.set_main_catalog({"source": query, "mode": "incremental"}, {}, {})
+                self.assertTrue(inc.update())
+                self.assertFalse(inc.update())
+                self.assertIsNotNone(inc.coverage)
+                events.append((b"2", 1, 1.0, 1.0, 1.0, 5.0))
+                with patch("floatcsep.infrastructure.repositories.datetime") as dt:
+                    dt.datetime.now.return_value = datetime.datetime(2030, 1, 1)
+                    dt.datetime.strptime = datetime.datetime.strptime
+                    dt.timezone = datetime.timezone
+                    self.assertTrue(inc.update())
+                self.assertEqual(inc.coverage, datetime.datetime(2030, 1, 1))
+                self.assertEqual(len(inc.snapshots()), 2)
+                again = CatalogRepository(registry)
+                again.set_main_catalog({"source": query, "mode": "incremental"}, {}, {})
+                self.assertEqual(again.catalog.get_number_of_events(), 2)
 
 
 class TestCatalogFiltering(unittest.TestCase):

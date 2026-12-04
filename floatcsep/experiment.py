@@ -243,7 +243,6 @@ class Experiment:
         self.report_hook = report_hook if report_hook else {}
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
-        self.now = parse_now(kwargs.get("now"))
         self.latency = pandas.Timedelta(kwargs.get("latency") or 0).to_pytimedelta()
         self.executor = kwargs.get("executor", "threads")
         if self.executor not in ("threads", "processes"):
@@ -459,6 +458,11 @@ class Experiment:
         log_results_tree(log, self.registry)
 
         log.info("Setting up experiment's tasks")
+        self.catalog_repo.update()
+        coverage = self.catalog_repo.coverage
+        if coverage is not None:
+            coverage -= self.latency
+            log.info(f"Catalog coverage: windows up to {coverage} can be forecast and tested")
         self.ledger = Ledger(
             Path(self.registry.run_dir, "ledger.db"),
             self.registry.workdir,
@@ -475,8 +479,15 @@ class Experiment:
             ledger=self.ledger,
             seed=self.seed,
             catalog=self.registry.abs(self.catalog_repo.cat_path) if self.catalog_repo.cat_path else None,
-            now=self.now,
-            latency=self.latency,
+            coverage=coverage,
+            frozen=self.catalog_repo.mode == "incremental",
+            filters={
+                "test": self.space.filters(),
+                "region": getattr(self.region, "name", None),
+                "input": {
+                    k: getattr(v, "name", v) for k, v in self.catalog_repo.input_cat_config.items()
+                },
+            },
         )
 
     def run(self) -> None:
@@ -490,16 +501,13 @@ class Experiment:
          - Queuer?
         """
 
-        repo = self.__dict__.get("catalog_repo")
-        if repo is not None and repo.source is not None:
-            repo.load(refresh=True)
         ledger = self.__dict__.get("ledger")
         pending = getattr(self.task_graph, "pending", [])
         if pending:
             if ledger:
                 for key in pending:
                     ledger.mark(key, "pending")
-            log.info(f"{len(pending)} evaluations are pending until their windows can be tested")
+            log.info(f"{len(pending)} tasks are pending until the catalog covers their windows")
         run = functools.partial(execute, self)
         threads = self.run_mode == "parallel" and self.__dict__.get("executor") != "processes"
         for m in self.models:
@@ -706,8 +714,9 @@ def plan_tasks(
     ledger: Ledger = None,
     seed: int = None,
     catalog: str = None,
-    now: datetime.datetime = None,
-    latency: datetime.timedelta = datetime.timedelta(0),
+    coverage: datetime.datetime = None,
+    frozen: bool = False,
+    filters: dict = None,
 ) -> TaskGraph:
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
@@ -738,10 +747,15 @@ def plan_tasks(
             from its own ``seed``, if an integer) and its task key, see
             :func:`~floatcsep.utils.helpers.task_seed`. The seed is part of the task spec.
         catalog: Path of the stored main catalog. A ``catalog`` task records its hash, and the
-            test and input catalogs depend on it.
-        now: Current time, for operational runs. Evaluations of windows that end after
-            ``now - latency`` are not planned and listed in :attr:`TaskGraph.pending`.
-        latency: Time to wait after a window ends before it is evaluated (catalog latency).
+            test and input catalogs depend on it (unless ``frozen``).
+        coverage: Time up to which the catalog is complete. A window is forecast once the
+            coverage reaches its start and tested once it reaches its end; until then its
+            tasks are not planned and are listed in :attr:`TaskGraph.pending`. None: no limit.
+        frozen: Catalogs of an incremental experiment: the test and input catalogs of a
+            window are made once, from the snapshot current at that time, and kept (they do
+            not depend on the main catalog).
+        filters: The settings the test and input catalogs are filtered with, part of their
+            spec, so changing them makes the catalogs (and what uses them) stale.
 
     Returns:
         The task graph.
@@ -756,24 +770,36 @@ def plan_tasks(
     def cat(w):
         return "test_catalog", None, w, None
 
+    def covered(w, edge):
+        return coverage is None or str2timewindow(w)[edge] <= coverage
+
+    def add(task, deps=(), ready=True):
+        if ready and all(d in graph.tasks for d in deps):
+            graph.add(task, deps)
+        else:
+            graph.pending.append(task.key)
+
     main = []
-    if catalog:
+    if catalog and not frozen:
         main = [graph.add(Task("catalog", outputs=[catalog], always=True)).key]
     for w in windows:
-        graph.add(
-            Task("test_catalog", window=w, outputs=[registry.get_test_catalog_key(w)], always=True),
-            main,
+        test_cat = Task(
+            "test_catalog",
+            window=w,
+            spec={"window": w, **(filters or {})},
+            outputs=[registry.get_test_catalog_key(w)],
+            always=not frozen,
         )
+        add(test_cat, main, covered(w, 1))
         if td:
-            graph.add(
-                Task(
-                    "input_catalog",
-                    window=w,
-                    outputs=[m.registry.get_input_catalog_key(w) for m in tdm],
-                    always=True,
-                ),
-                main,
+            input_cat = Task(
+                "input_catalog",
+                window=w,
+                spec={"window": w, **(filters or {})},
+                outputs=[m.registry.get_input_catalog_key(w) for m in tdm],
+                always=not frozen,
             )
+            add(input_cat, main, covered(w, 0))
         for m in models:
             src = bool(getattr(m, "func", None))
             deps = [("input_catalog", None, w, None)] if td and src else []
@@ -786,33 +812,28 @@ def plan_tasks(
                     kw["seed"] = task_seed(base, fc(m.name, w))
                     spec = {**spec, "seed": kw["seed"]}
             res = getattr(m, "resources", None) or {}
-            graph.add(
-                Task(
-                    "forecast",
-                    model=m.name,
-                    window=w,
-                    kwargs=kw,
-                    spec=spec,
-                    outputs=[m.registry.get_forecast_key(w)],
-                    always=not src,
-                    adopt=True,
-                    cpus=float(res.get("cpus", 1)),
-                    memory=parse_bytes(res.get("memory")),
-                ),
-                deps,
+            forecast = Task(
+                "forecast",
+                model=m.name,
+                window=w,
+                kwargs=kw,
+                spec=spec,
+                outputs=[m.registry.get_forecast_key(w)],
+                always=not src,
+                adopt=True,
+                cpus=float(res.get("cpus", 1)),
+                memory=parse_bytes(res.get("memory")),
             )
+            add(forecast, deps, covered(w, 0))
 
-    def add(t, m, w, deps):
+    def evaluation(t, m, w, deps):
         key = ("evaluation", m.name, w, t.name)
-        if now is not None and str2timewindow(w)[1] + latency > now:
-            graph.pending.append(key)
-            return
         spec, kw = t.fingerprint(), {}
         base = t.func_kwargs.get("seed", seed) if t.takes_seed else None
         if base is not None:
             kw["seed"] = spec["seed"] = task_seed(base, key)
         outputs = [registry.get_result_key(w, t.name, m.name)]
-        graph.add(Task(*key, kwargs=kw, spec=spec, outputs=outputs), deps)
+        add(Task(*key, kwargs=kw, spec=spec, outputs=outputs), deps, covered(w, 1))
 
     # one window and model at a time, so its forecast is read once for all its tests
     for w in windows:
@@ -820,18 +841,18 @@ def plan_tasks(
             for t in tests:
                 if t.type in ("consistency", "comparative"):
                     ref = [fc(t.ref_model, w)] if t.ref_model else []
-                    add(t, m, w, [fc(m.name, w)] + ref + [cat(w)])
+                    evaluation(t, m, w, [fc(m.name, w)] + ref + [cat(w)])
     for t in tests:
         if t.type in ("sequential", "sequential_comparative"):
             for m in models:
                 deps = [fc(m.name, w) for w in windows]
                 if t.type == "sequential_comparative":
                     deps += [fc(t.ref_model, w) for w in windows]
-                add(t, m, windows[-1], deps + [cat(w) for w in windows])
+                evaluation(t, m, windows[-1], deps + [cat(w) for w in windows])
         elif t.type == "batch":
             w = windows[-1]
             for m in models:
-                add(t, m, w, [fc(i.name, w) for i in models] + [cat(w)])
+                evaluation(t, m, w, [fc(i.name, w) for i in models] + [cat(w)])
     return graph
 
 
@@ -884,17 +905,6 @@ def init_worker(kwargs: dict) -> None:
 
 def execute_in_worker(task: Task):
     return execute(_worker["exp"], task)
-
-
-def parse_now(value) -> Optional[datetime.datetime]:
-    """The ``now`` of an operational run, from a datetime or an ISO string (naive, UTC)."""
-    if value is None or isinstance(value, datetime.datetime):
-        return value
-    if isinstance(value, datetime.date):
-        return datetime.datetime(value.year, value.month, value.day)
-    if value == "now":
-        return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-    return datetime.datetime.fromisoformat(str(value))
 
 
 class ExperimentComparison:
