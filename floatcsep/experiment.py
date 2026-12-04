@@ -420,6 +420,7 @@ class Experiment:
         * A sequential test requires the forecasts exist for all windows
         * A batch test requires all forecast exist for a given window.
 
+        See :func:`plan_tasks`.
         """
 
         self.set_tree()
@@ -430,143 +431,15 @@ class Experiment:
         log_results_tree(log, self.registry)
 
         log.info("Setting up experiment's tasks")
-
-        # Get the time windows strings
-        tw_strings = timewindow2str(self.time_windows)
-
-        # Catalogs and forecasts, window by window. In sequential mode the tasks run in this
-        # order and all windows share the model's input folder, so each window's input
-        # catalog must be written right before its forecasts.
-        task_graph = TaskGraph()
-        for time_i in tw_strings:
-            task_i = Task(instance=self.catalog_repo, method="set_test_cats", tstring=time_i)
-            task_graph.add(task_i)
-            if self.exp_class in ["td", "time_dependent"]:
-                task_j = Task(
-                    instance=self.catalog_repo,
-                    method="set_input_cats",
-                    tstring=time_i,
-                    models=self.models,
-                )
-                task_graph.add(task=task_j)
-
-            for model_j in self.models:
-                task_ij = Task(
-                    instance=model_j,
-                    method="create_forecast",
-                    tstring=time_i,
-                    force=self.force_rerun,
-                )
-
-                task_graph.add(task=task_ij)
-                # A catalog needs to have been filtered
-                if isinstance(model_j, TimeDependentModel):
-                    task_graph.add_dependency(
-                        task_ij,
-                        dep_inst=self.catalog_repo,
-                        dep_meth="set_input_cats",
-                        dkw=time_i,
-                    )
-                task_graph.add_dependency(
-                    task_ij, dep_inst=self.catalog_repo, dep_meth="set_test_cats", dkw=time_i
-                )
-
-        # Set up the Consistency Tests
-        for test_k in self.tests:
-            if test_k.type == "consistency":
-                for time_i in tw_strings:
-                    for model_j in self.models:
-                        task_ijk = Task(
-                            instance=test_k,
-                            method="compute",
-                            timewindow=time_i,
-                            model=model_j,
-                            region=self.region,
-                        )
-                        task_graph.add(task_ijk)
-
-                        # the forecast needs to have been created
-                        task_graph.add_dependency(
-                            task_ijk, dep_inst=model_j, dep_meth="create_forecast", dkw=time_i
-                        )
-            # Set up the Comparative Tests
-            elif test_k.type == "comparative":
-                for time_i in tw_strings:
-                    for model_j in self.models:
-                        task_ik = Task(
-                            instance=test_k,
-                            method="compute",
-                            timewindow=time_i,
-                            model=model_j,
-                            ref_model=self.get_model(test_k.ref_model),
-                            region=self.region,
-                        )
-                        task_graph.add(task_ik)
-                        task_graph.add_dependency(
-                            task_ik, dep_inst=model_j, dep_meth="create_forecast", dkw=time_i
-                        )
-                        task_graph.add_dependency(
-                            task_ik,
-                            dep_inst=self.get_model(test_k.ref_model),
-                            dep_meth="create_forecast",
-                            dkw=time_i,
-                        )
-            # Set up the Sequential Scores
-            elif test_k.type == "sequential":
-                for model_j in self.models:
-                    task_k = Task(
-                        instance=test_k,
-                        method="compute",
-                        timewindow=tw_strings,
-                        model=model_j,
-                        region=self.region,
-                    )
-                    task_graph.add(task_k)
-                    for tw_i in tw_strings:
-                        task_graph.add_dependency(
-                            task_k, dep_inst=model_j, dep_meth="create_forecast", dkw=tw_i
-                        )
-            # Set up the Sequential_Comparative Scores
-            elif test_k.type == "sequential_comparative":
-                tw_strs = timewindow2str(self.time_windows)
-                for model_j in self.models:
-                    task_k = Task(
-                        instance=test_k,
-                        method="compute",
-                        timewindow=tw_strs,
-                        model=model_j,
-                        ref_model=self.get_model(test_k.ref_model),
-                        region=self.region,
-                    )
-                    task_graph.add(task_k)
-                    for tw_i in tw_strings:
-                        task_graph.add_dependency(
-                            task_k, dep_inst=model_j, dep_meth="create_forecast", dkw=tw_i
-                        )
-                        task_graph.add_dependency(
-                            task_k,
-                            dep_inst=self.get_model(test_k.ref_model),
-                            dep_meth="create_forecast",
-                            dkw=tw_i,
-                        )
-            # Set up the Batch comparative Scores
-            elif test_k.type == "batch":
-                time_str = timewindow2str(self.time_windows[-1])
-                for model_j in self.models:
-                    task_k = Task(
-                        instance=test_k,
-                        method="compute",
-                        timewindow=time_str,
-                        ref_model=self.models,
-                        model=model_j,
-                        region=self.region,
-                    )
-                    task_graph.add(task_k)
-                    for m_j in self.models:
-                        task_graph.add_dependency(
-                            task_k, dep_inst=m_j, dep_meth="create_forecast", dkw=time_str
-                        )
-        self.task_graph = task_graph
+        self.task_graph = plan_tasks(
+            timewindow2str(self.time_windows),
+            self.models,
+            self.tests,
+            self.catalog_repo,
+            td=self.exp_class in ("td", "time_dependent"),
+            region=self.region,
+            force=self.force_rerun,
+        )
 
     def run(self) -> None:
         """
@@ -595,11 +468,7 @@ class Experiment:
 
         failed = self.task_graph.failed
         if failed:
-            errors = "\n".join(
-                f"  {getattr(t.obj, 'name', t.obj.__class__.__name__)}.{t.method}"
-                f" {t.kwargs.get('tstring') or t.kwargs.get('timewindow', '')}: {e}"
-                for t, e in failed.items()
-            )
+            errors = "\n".join(f"  {self.task_graph.tasks[k]}: {e}" for k, e in failed.items())
             n = self.task_graph.ntasks
             raise RuntimeError(f"{len(failed)} of {n} tasks failed:\n{errors}")
 
@@ -760,6 +629,99 @@ class Experiment:
                 kwargs.pop("logging")
 
         return cls(**_dict, **kwargs)
+
+
+def plan_tasks(
+    windows: List[str],
+    models: List[Model],
+    tests: List[Evaluation],
+    catalogs: CatalogRepository,
+    td: bool = False,
+    region=None,
+    force: bool = False,
+) -> TaskGraph:
+    """
+    Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
+    keyed by ``(kind, model, window, test)`` and linked to the tasks it depends on.
+
+    * A forecast needs the test catalog (and the input catalog if time-dependent) of its window.
+    * A consistency test needs the forecast of its window, a comparative test also the
+      reference forecast.
+    * A sequential test needs the forecasts of all windows, a batch test the forecasts of all
+      models in the last window.
+
+    Windows go one after the other, so in sequential mode each window's input catalog is
+    written right before its forecasts.
+
+    Args:
+        windows: Time window strings.
+        models: Experiment models.
+        tests: Experiment evaluations.
+        catalogs: The experiment catalog repository.
+        td: Whether input catalogs are needed (time-dependent experiment).
+        region: Testing region, passed to the evaluations.
+        force: Whether to recreate existing forecasts.
+
+    Returns:
+        The task graph.
+    """
+    graph = TaskGraph()
+    by_name = {m.name: m for m in models}
+
+    def fc(m, w):
+        return "forecast", m, w, None
+
+    for w in windows:
+        cats = [("test_catalog", None, w, None)]
+        graph.add(Task("test_catalog", catalogs.set_test_cats, window=w, kwargs={"tstring": w}))
+        if td:
+            cats.append(("input_catalog", None, w, None))
+            graph.add(
+                Task(
+                    "input_catalog",
+                    catalogs.set_input_cats,
+                    window=w,
+                    kwargs={"tstring": w, "models": models},
+                )
+            )
+        for m in models:
+            deps = cats if isinstance(m, TimeDependentModel) else cats[:1]
+            graph.add(
+                Task(
+                    "forecast",
+                    m.create_forecast,
+                    model=m.name,
+                    window=w,
+                    kwargs={"tstring": w, "force": force},
+                ),
+                deps,
+            )
+
+    for t in tests:
+        ref = by_name[t.ref_model] if t.ref_model else None
+        if t.type in ("consistency", "comparative"):
+            for w in windows:
+                for m in models:
+                    deps = [fc(m.name, w)] + ([fc(ref.name, w)] if ref else [])
+                    kw = {"timewindow": w, "model": m, "region": region}
+                    if t.type == "comparative":
+                        kw["ref_model"] = ref
+                    graph.add(Task("evaluation", t.compute, m.name, w, t.name, kw), deps)
+        elif t.type in ("sequential", "sequential_comparative"):
+            for m in models:
+                deps = [fc(m.name, w) for w in windows]
+                kw = {"timewindow": windows, "model": m, "region": region}
+                if t.type == "sequential_comparative":
+                    kw["ref_model"] = ref
+                    deps += [fc(ref.name, w) for w in windows]
+                graph.add(Task("evaluation", t.compute, m.name, windows[-1], t.name, kw), deps)
+        elif t.type == "batch":
+            w = windows[-1]
+            for m in models:
+                kw = {"timewindow": w, "ref_model": models, "model": m, "region": region}
+                deps = [fc(i.name, w) for i in models]
+                graph.add(Task("evaluation", t.compute, m.name, w, t.name, kw), deps)
+    return graph
 
 
 class ExperimentComparison:

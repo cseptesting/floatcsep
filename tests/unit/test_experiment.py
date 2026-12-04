@@ -6,7 +6,8 @@ from unittest.mock import patch, MagicMock
 import numpy
 from unittest import TestCase
 from datetime import datetime
-from floatcsep.experiment import Experiment
+from floatcsep.experiment import Experiment, plan_tasks
+from floatcsep.evaluation import Evaluation
 from floatcsep.model import TimeDependentModel
 from csep.core import poisson_evaluations
 
@@ -249,31 +250,25 @@ class TestExperiment(TestCase):
         exp.models = models
         exp.set_tasks()
 
-        tasks = list(exp.task_graph.tasks)
-        order = [(t.method, t.kwargs["tstring"], getattr(t.obj, "name", None)) for t in tasks]
         w1, w2 = "2020-01-01_2020-01-02", "2020-01-02_2020-01-03"
-        cat = exp.catalog_repo.name
         self.assertEqual(
             [
-                ("set_test_cats", w1, cat),
-                ("set_input_cats", w1, cat),
-                ("create_forecast", w1, "a"),
-                ("create_forecast", w1, "b"),
-                ("set_test_cats", w2, cat),
-                ("set_input_cats", w2, cat),
-                ("create_forecast", w2, "a"),
-                ("create_forecast", w2, "b"),
+                ("test_catalog", None, w1, None),
+                ("input_catalog", None, w1, None),
+                ("forecast", "a", w1, None),
+                ("forecast", "b", w1, None),
+                ("test_catalog", None, w2, None),
+                ("input_catalog", None, w2, None),
+                ("forecast", "a", w2, None),
+                ("forecast", "b", w2, None),
             ],
-            order,
+            list(exp.task_graph.tasks),
         )
-        for task, deps in exp.task_graph.tasks.items():
-            if task.method != "create_forecast":
-                continue
-            win = task.kwargs["tstring"]
-            self.assertEqual(
-                {("set_test_cats", win), ("set_input_cats", win)},
-                {(d.method, d.kwargs["tstring"]) for d in deps},
-            )
+        for (kind, _, win, _), deps in exp.task_graph.deps.items():
+            if kind == "forecast":
+                self.assertEqual(
+                    [("test_catalog", None, win, None), ("input_catalog", None, win, None)], deps
+                )
 
     def test_run_raises_after_all_tasks(self, *args):
         exp = Experiment(
@@ -288,11 +283,8 @@ class TestExperiment(TestCase):
         m.name = "a"
         m.create_forecast.side_effect = [RuntimeError("model crashed"), None]
         exp.models = [m]
-        exp.set_tasks()
         exp.catalog_repo = MagicMock()
-        for t in exp.task_graph.tasks:
-            if t.obj.__class__.__name__ == "CatalogRepository":
-                t.obj = exp.catalog_repo
+        exp.set_tasks()
 
         with patch("floatcsep.experiment.log_models_tree"), patch(
             "floatcsep.experiment.log_results_tree"
@@ -300,6 +292,38 @@ class TestExperiment(TestCase):
             with self.assertRaisesRegex(RuntimeError, "1 of 6 tasks failed"):
                 exp.run()
         self.assertEqual(m.create_forecast.call_count, 2)
+
+    def test_plan_tasks_evaluations(self):
+        w = ["w1", "w2"]
+        models = []
+        for name in ("a", "b"):
+            m = MagicMock(spec=TimeDependentModel)
+            m.name = name
+            models.append(m)
+        tests = []
+        for name, type_, ref in (
+            ("N", "consistency", None),
+            ("T", "comparative", "b"),
+            ("S", "sequential", None),
+            ("SI", "sequential_comparative", "b"),
+            ("B", "batch", None),
+        ):
+            t = MagicMock(spec=Evaluation)
+            t.name, t.type, t.ref_model = name, type_, ref
+            tests.append(t)
+        g = plan_tasks(w, models, tests, MagicMock(), td=False)
+
+        def fc(m, w_):
+            return "forecast", m, w_, None
+
+        self.assertEqual(g.deps[("evaluation", "a", "w2", "N")], [fc("a", "w2")])
+        self.assertEqual(g.deps[("evaluation", "a", "w1", "T")], [fc("a", "w1"), fc("b", "w1")])
+        self.assertEqual(g.deps[("evaluation", "b", "w1", "T")], [fc("b", "w1")])
+        self.assertEqual(g.deps[("evaluation", "a", "w2", "S")], [fc("a", "w1"), fc("a", "w2")])
+        self.assertEqual(len(g.deps[("evaluation", "a", "w2", "SI")]), 4)
+        self.assertEqual(g.deps[("evaluation", "b", "w2", "B")], [fc("a", "w2"), fc("b", "w2")])
+        self.assertEqual(g.tasks[("evaluation", "a", "w2", "S")].kwargs["timewindow"], w)
+        self.assertEqual(g.ntasks, 2 + 4 + 4 + 4 + 2 + 2 + 2)
 
     @classmethod
     def tearDownClass(cls) -> None:

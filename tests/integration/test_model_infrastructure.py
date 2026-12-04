@@ -150,7 +150,8 @@ def test_time_independent_model_with_engine_taskgraph(monkeypatch):
     monkeypatch.setattr(m, "create_forecast", _fake_create_forecast)
 
     g = TaskGraph()
-    g.add(Task(m, "create_forecast", tstring="2023-01-01_2023-01-02", force=True))
+    w = "2023-01-01_2023-01-02"
+    g.add(Task("forecast", m.create_forecast, m.name, w, kwargs={"tstring": w, "force": True}))
     g.run()
 
     assert ("2023-01-01_2023-01-02", True) in calls

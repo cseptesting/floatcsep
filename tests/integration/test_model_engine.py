@@ -41,12 +41,17 @@ class TestEngineModelIntegration(unittest.TestCase):
         mdl = Model("Dummy")
 
         g = TaskGraph()
-        t_cat = Task(cat, "set_test_cats", tstring="W1")
-        t_mdl = Task(mdl, "create_forecast", tstring="W1", force=False)
-
-        g.add(t_cat)
-        g.add(t_mdl)
-        g.add_dependency(t_mdl, dep_inst=cat, dep_meth="set_test_cats", dkw="W1")
+        t_cat = g.add(Task("test_catalog", cat.set_test_cats, window="W1", kwargs={"tstring": "W1"}))
+        g.add(
+            Task(
+                "forecast",
+                mdl.create_forecast,
+                model=mdl.name,
+                window="W1",
+                kwargs={"tstring": "W1", "force": False},
+            ),
+            [t_cat.key],
+        )
 
         g.run()
 
@@ -58,12 +63,17 @@ class TestEngineModelIntegration(unittest.TestCase):
         mdl = Model("STEP")
 
         g = TaskGraph()
-        t_cat = Task(cat, "set_test_cats", tstring="W2")
-        t_mdl = Task(mdl, "create_forecast", tstring="W2", force=True)
-
-        g.add(t_cat)
-        g.add(t_mdl)
-        g.add_dependency(t_mdl, dep_inst=cat, dep_meth="set_test_cats", dkw="W2")
+        t_cat = g.add(Task("test_catalog", cat.set_test_cats, window="W2", kwargs={"tstring": "W2"}))
+        g.add(
+            Task(
+                "forecast",
+                mdl.create_forecast,
+                model=mdl.name,
+                window="W2",
+                kwargs={"tstring": "W2", "force": True},
+            ),
+            [t_cat.key],
+        )
 
         g.run_parallel(max_workers=2)
 

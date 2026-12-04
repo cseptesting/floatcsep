@@ -7,6 +7,7 @@ class FakeTaskGraph:
     def __init__(self):
         self.ran_serial = False
         self.ran_parallel = False
+        self.failed = {}
         self._ntasks = 3
 
     @property
