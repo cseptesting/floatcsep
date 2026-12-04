@@ -258,7 +258,11 @@ class TimeIndependentModel(Model):
 
     def fingerprint(self) -> dict:
         """Configuration that defines the model's forecasts, hashed by the run ledger."""
-        return {"path": self.registry.rel(self.registry.path).as_posix(), "unit": self.forecast_unit}
+        return {
+            "path": self.registry.rel(self.registry.path).as_posix(),
+            "unit": self.forecast_unit,
+            "reader": self.__dict__.get("reader"),
+        }
 
     def create_forecast(self, tstring: str, **kwargs) -> None:
         """
@@ -410,7 +414,10 @@ class TimeDependentModel(Model):
         or installed packages).
         """
         if not self.func:
-            return {"path": self.registry.rel(self.registry.path).as_posix()}
+            return {
+                "path": self.registry.rel(self.registry.path).as_posix(),
+                "reader": self.__dict__.get("reader"),
+            }
         tpl = self.registry.get_args_template_path()
         data = Path(self.registry.path, "data")
         return {
@@ -421,6 +428,7 @@ class TimeDependentModel(Model):
             "source": source_version(self.registry.path),
             "data": dir_hash(data, skip=()) if data.is_dir() else None,
             "env": self.environment.lock() if hasattr(self, "environment") else None,
+            "reader": self.__dict__.get("reader"),
         }
 
     def get_forecast(

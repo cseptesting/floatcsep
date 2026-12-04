@@ -29,6 +29,18 @@ class TestSchema(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "test 'N'"):
             check_entries([{"N": {"func": "f", "kind": "x"}}], TEST, "test")
 
+    def test_types(self):
+        with self.assertRaisesRegex(ConfigError, "'run_mode' must be one of"):
+            check_experiment({"run_mode": "paralel"})
+        with self.assertRaisesRegex(ConfigError, "'mag_min' must be int, float"):
+            check_experiment({"region_config": {"mag_min": "4"}})
+        with self.assertRaisesRegex(ConfigError, "'seed' must be int"):
+            check_experiment({"seed": True})
+        with self.assertRaisesRegex(ConfigError, "'build' must be one of"):
+            check_entries([{"m": {"build": "dockr"}}], MODEL, "model")
+        with self.assertRaisesRegex(ConfigError, "'func_kwargs' must be dict"):
+            check_entries([{"N": {"func": "f", "func_kwargs": [1]}}], TEST, "test")
+
     def test_schema_version(self):
         with self.assertRaisesRegex(ConfigError, "schema 2"):
             check_experiment({"schema": 2})

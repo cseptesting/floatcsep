@@ -458,6 +458,10 @@ class CatalogForecastRepository(ForecastRepository):
     model. The flag `lazy_load` can be set to False so the catalogs are stored in memory and
     reduce the time required to parse files.
 
+    A model's ``reader: module:function`` replaces the parser of the file format. It is
+    called as ``reader(path, name, start_time, end_time, n_cat, region, apply_filters,
+    filter_spatial)`` and returns a :class:`csep.core.forecasts.CatalogForecast`.
+
     """
 
     def __init__(self, registry: ModelFileRegistry, **kwargs):
@@ -470,6 +474,7 @@ class CatalogForecastRepository(ForecastRepository):
         """
         self.registry = registry
         self.lazy_load = kwargs.get("lazy_load", True)
+        self.reader = parse_csep_func(kwargs.get("reader"))
         self.forecasts = {}
 
     def load_forecast(
@@ -504,7 +509,9 @@ class CatalogForecastRepository(ForecastRepository):
 
         fc_path = self.registry.get_forecast_key(tstring)
         fmt = self.registry.fmt
-        f_parser = getattr(CatalogForecastParsers, fmt[1:] if fmt.startswith(".") else fmt)
+        f_parser = self.reader or getattr(
+            CatalogForecastParsers, fmt[1:] if fmt.startswith(".") else fmt
+        )
 
         forecast_ = f_parser(
             fc_path,
@@ -537,11 +544,14 @@ class GriddedForecastRepository(ForecastRepository):
         Args:
             registry (ModelRegistry): The registry containing the keys/path to the forecasts
              given their time-windows.
-            **kwargs: ``lazy_load`` (bool) and ``cache_size`` (int, parsed files kept, 8).
+            **kwargs: ``lazy_load`` (bool), ``cache_size`` (int, parsed files kept, 8) and
+                ``reader`` (``module:function``), a parser returning ``(rates, region,
+                magnitudes)`` from a forecast path, used instead of the one of the file format.
         """
         self.registry = registry
         self.lazy_load = kwargs.get("lazy_load", False)
         self.cache_size = 0 if self.lazy_load else int(kwargs.get("cache_size", 8))
+        self.reader = parse_csep_func(kwargs.get("reader"))
         self.forecasts = OrderedDict()
         self.lock = threading.Lock()
 
@@ -579,7 +589,10 @@ class GriddedForecastRepository(ForecastRepository):
                 self.forecasts.move_to_end(path)
                 return self.forecasts[path]
         fmt = self.registry.fmt
-        parsed = getattr(GriddedForecastParsers, fmt[1:] if fmt.startswith(".") else fmt)(path)
+        parser = self.reader or getattr(
+            GriddedForecastParsers, fmt[1:] if fmt.startswith(".") else fmt
+        )
+        parsed = parser(path)
         if self.cache_size:
             with self.lock:
                 self.forecasts[path] = parsed

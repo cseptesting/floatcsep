@@ -149,6 +149,12 @@ class TestGriddedForecastRepository(unittest.TestCase):
         repo._parse("a")
         self.assertEqual(mock_parser.call_count, 4)
 
+    def test_reader_hook(self):
+        reader = MagicMock(return_value=("rates", "region", "mags"))
+        repo = GriddedForecastRepository(self.registry, reader=reader)
+        self.assertEqual(repo._parse("a"), ("rates", "region", "mags"))
+        reader.assert_called_once_with("a")
+
     @patch.object(GriddedForecastParsers, "hdf5")
     def test_lazy_load_no_cache(self, mock_parser):
         mock_parser.return_value = ("rates", "region", "mags")

@@ -1,3 +1,4 @@
+import datetime
 import difflib
 from typing import Iterable, Union
 
@@ -95,6 +96,7 @@ MODEL = {
     "doi",
     "flavours",
     "lazy_load",
+    "reader",
     "cache_size",
     "store_db",
     "model_path",
@@ -112,8 +114,99 @@ TEST = {
 }
 
 
+NUM = (int, float)
+DATE = (str, datetime.date)
+TYPES = {
+    "experiment": {
+        "name": str,
+        "run_mode": {"sequential", "parallel"},
+        "executor": {"threads", "processes"},
+        "seed": int,
+        "force_rerun": bool,
+        "rerun_stale": bool,
+        "concurrent_tasks": int,
+        "time_config": dict,
+        "region_config": dict,
+        "input_config": dict,
+        "catalog": (str, dict),
+        "models": (str, list),
+        "model_config": (str, list),
+        "tests": (str, list),
+        "test_config": (str, list),
+        "postprocess": dict,
+        "now": DATE,
+        "latency": (str, *NUM),
+    },
+    "time_config": {
+        "start_date": DATE,
+        "end_date": DATE,
+        "intervals": int,
+        "horizon": (str, *NUM),
+        "offset": (str, *NUM),
+        "growth": {"incremental", "cumulative"},
+        "exp_class": {"ti", "td", "time_independent", "time_dependent"},
+    },
+    "region_config": {
+        "region": str,
+        "mag_min": NUM,
+        "mag_max": NUM,
+        "mag_bin": NUM,
+        "magnitudes": list,
+        "last_bin": {"closed", "open"},
+        "depth_min": NUM,
+        "depth_max": NUM,
+        "mc_map": str,
+        "mask": str,
+    },
+    "model": {
+        "path": str,
+        "class": {"ti", "td", "time_independent", "time_dependent"},
+        "forecast_type": {"gridded", "catalog"},
+        "forecast_unit": (*NUM, type(None)),
+        "func": str,
+        "func_kwargs": dict,
+        "build": {"conda", "venv", "docker"},
+        "resources": dict,
+        "args_file": str,
+        "input_cat": str,
+        "fmt": str,
+        "n_sims": int,
+        "flavours": dict,
+        "reader": str,
+        "cache_size": int,
+    },
+    "test": {
+        "func": str,
+        "func_kwargs": dict,
+        "ref_model": str,
+        "plot_func": (str, list, dict),
+        "markdown": str,
+        "type": {"consistency", "comparative", "sequential", "sequential_comparative", "batch"},
+    },
+}
+
+
 class ConfigError(ValueError):
     pass
+
+
+def check_types(cfg: dict, types: dict, where: str) -> None:
+    """Raises :class:`ConfigError` for values of the wrong type or not among the choices."""
+    for key, rule in types.items():
+        if key not in cfg or cfg[key] is None and rule is not dict:
+            continue
+        val = cfg[key]
+        if isinstance(rule, set):
+            if val not in rule:
+                raise ConfigError(f"{where}: '{key}' must be one of {sorted(rule)}, not {val!r}")
+        else:
+            rule = rule if isinstance(rule, tuple) else (rule,)
+            bad = isinstance(val, bool) and bool not in rule
+            if bad or not isinstance(val, rule):
+                names = ", ".join(r.__name__ for r in rule)
+                raise ConfigError(
+                    f"{where}: '{key}' must be {names}, not {type(val).__name__} ({val!r})"
+                )
 
 
 def check(cfg: dict, allowed: Iterable[str], where: str) -> None:
@@ -135,6 +228,9 @@ def check(cfg: dict, allowed: Iterable[str], where: str) -> None:
 def check_experiment(cfg: dict) -> None:
     """Validates the keys of an experiment configuration (the main config file)."""
     check(cfg, EXPERIMENT, "the experiment configuration")
+    check_types(cfg, TYPES["experiment"], "the experiment configuration")
+    check_types(cfg, TYPES["time_config"], "the experiment configuration")
+    check_types(cfg, TYPES["region_config"], "the experiment configuration")
     version = cfg.get("schema", SCHEMA)
     if version != SCHEMA:
         raise ConfigError(
@@ -143,6 +239,7 @@ def check_experiment(cfg: dict) -> None:
     for key, allowed in (("time_config", TIME), ("region_config", REGION)):
         if cfg.get(key) is not None:
             check(cfg[key], allowed, key)
+            check_types(cfg[key], TYPES[key], key)
     inp = cfg.get("input_config")
     if inp:
         check(inp, {"catalog"}, "input_config")
@@ -163,3 +260,4 @@ def check_entries(entries: Union[list, dict], allowed: Iterable[str], kind: str)
             raise ConfigError(f"Each {kind} must be a single {{name: settings}} mapping: {entry}")
         name, settings = next(iter(entry.items()))
         check(settings or {}, allowed, f"{kind} '{name}'")
+        check_types(settings or {}, TYPES.get(kind, {}), f"{kind} '{name}'")
