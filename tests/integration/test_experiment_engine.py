@@ -55,7 +55,7 @@ class TestExperimentEngineInterface(unittest.TestCase):
 
         exp.run()
 
-        mock_seed.assert_called_once_with(1234)
+        mock_seed.assert_not_called()
         self.assertTrue(exp.task_graph.ran_parallel)
         self.assertEqual(exp.task_graph.max_workers, 5)
 

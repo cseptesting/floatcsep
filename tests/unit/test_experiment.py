@@ -300,7 +300,7 @@ class TestExperiment(TestCase):
         models = []
         for name in ("a", "b"):
             m = MagicMock(spec=TimeDependentModel)
-            m.name, m.registry = name, MagicMock()
+            m.name, m.registry, m.func_kwargs = name, MagicMock(), {}
             models.append(m)
         tests = []
         for name, type_, ref in (
@@ -312,6 +312,8 @@ class TestExperiment(TestCase):
         ):
             t = MagicMock(spec=Evaluation)
             t.name, t.type, t.ref_model = name, type_, ref
+            t.takes_seed, t.func_kwargs = True, {}
+            t.fingerprint.return_value = {}
             tests.append(t)
         g = plan_tasks(w, models, tests, MagicMock(), MagicMock(), td=False)
 
@@ -332,6 +334,24 @@ class TestExperiment(TestCase):
         self.assertEqual(d[("evaluation", "b", "w2", "B")], [fc("a", "w2"), fc("b", "w2"), cat("w2")])
         self.assertEqual(g.tasks[("evaluation", "a", "w2", "S")].kwargs["timewindow"], w)
         self.assertEqual(g.ntasks, 2 + 4 + 4 + 4 + 2 + 2 + 2)
+        self.assertNotIn("seed", g.tasks[("evaluation", "a", "w2", "N")].kwargs)
+
+    def test_plan_tasks_seeds(self):
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.registry, m.func, m.func_kwargs = "a", MagicMock(), "run", {"seed": True}
+        m.fingerprint.return_value = {}
+        t = MagicMock(spec=Evaluation)
+        t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = "N", "consistency", None, True, {}
+        t.fingerprint.return_value = {}
+        g = plan_tasks(["w1", "w2"], [m], [t], MagicMock(), MagicMock(), seed=23)
+        seeds = [g.tasks[k].kwargs["seed"] for k in g.tasks if k[0] in ("forecast", "evaluation")]
+        self.assertEqual(len(set(seeds)), 4)
+        self.assertEqual(g.tasks[("forecast", "a", "w1", None)].spec["seed"], seeds[0])
+        g2 = plan_tasks(["w1", "w2"], [m], [t], MagicMock(), MagicMock(), seed=23)
+        self.assertEqual(seeds, [g2.tasks[k].kwargs["seed"] for k in g2.tasks if "seed" in g2.tasks[k].kwargs])
+        t.func_kwargs = {"seed": 5}
+        g3 = plan_tasks(["w1"], [m], [t], MagicMock(), MagicMock(), seed=23)
+        self.assertNotEqual(g3.tasks[("evaluation", "a", "w1", "N")].kwargs["seed"], seeds[1])
 
     @classmethod
     def tearDownClass(cls) -> None:

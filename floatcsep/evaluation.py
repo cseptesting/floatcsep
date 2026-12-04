@@ -1,4 +1,5 @@
 import datetime
+import inspect
 import logging
 import os
 from typing import Dict, Callable, Union, Sequence, List, Any
@@ -260,6 +261,7 @@ class Evaluation:
         model: Model,
         ref_model: Union[Model, Sequence[Model]] = None,
         region=None,
+        seed: int = None,
     ) -> None:
         """
         Runs the test, structuring the arguments according to the
@@ -272,14 +274,18 @@ class Evaluation:
             model (Model, list[Model]): Model(s) to be evaluated
             ref_model: Model to be used as reference
             region: region to filter a catalog forecast.
+            seed: Seed of this task (see :func:`~floatcsep.utils.helpers.task_seed`), passed
+                as ``seed`` if the test function takes one.
 
         Returns:
         """
         test_args = self.prepare_args(
             timewindow, model=model, ref_model=ref_model, region=region
         )
-
-        evaluation_result = self.func(*test_args, **self.func_kwargs)
+        kwargs = dict(self.func_kwargs)
+        if seed is not None and self.takes_seed:
+            kwargs["seed"] = seed
+        evaluation_result = self.func(*test_args, **kwargs)
         if evaluation_result is None:
             log.info(f"[{self.name}] {model.name} in {timewindow}: test not applicable")
             evaluation_result = EvaluationResult(
@@ -290,6 +296,13 @@ class Evaluation:
             self.results_repo.write_result(evaluation_result, self, model, timewindow[-1])
         else:
             self.results_repo.write_result(evaluation_result, self, model, timewindow)
+
+    @property
+    def takes_seed(self) -> bool:
+        try:
+            return "seed" in inspect.signature(self.func).parameters
+        except (TypeError, ValueError):
+            return False
 
     def fingerprint(self) -> dict:
         """Configuration that defines the test's results, hashed by the run ledger."""

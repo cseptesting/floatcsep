@@ -103,6 +103,18 @@ def parse_csep_func(func):
         )
 
 
+def task_seed(seed: int, key: Sequence) -> int:
+    """
+    Seed of one task, derived from a base seed and the task key, so every task gets its own
+    stream of random numbers that does not depend on the order or the process the tasks run in.
+
+    Returns:
+        An integer in ``[0, 2**32)``, valid for ``numpy.random.seed`` and ``default_rng``.
+    """
+    blob = f"{seed}|" + "|".join("" if k is None else str(k) for k in key)
+    return int(hashlib.sha256(blob.encode()).hexdigest()[:8], 16)
+
+
 def dir_hash(root: Union[str, Path], skip: Sequence[str] = ("input", "forecasts")) -> str:
     """
     MD5 of the files (paths and contents) of a folder, skipping the top-level folders in

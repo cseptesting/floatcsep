@@ -475,6 +475,7 @@ class TimeDependentModel(Model):
         """
         start_date, end_date = str2timewindow(tstring)
         force = kwargs.pop("force", False)
+        seed = kwargs.pop("seed", None)
 
         if not self.func:
             if not self.registry.forecast_exists(tstring):
@@ -487,7 +488,7 @@ class TimeDependentModel(Model):
             log.info(f"Forecast for {tstring} of model {self.name} already exists")
             return
 
-        self.prepare_args(start_date, end_date, **kwargs)
+        self.prepare_args(start_date, end_date, seed=seed, **kwargs)
         self.prepare_extra_input(start_date, end_date, **kwargs)
 
         log.info(
@@ -522,7 +523,7 @@ class TimeDependentModel(Model):
             )
         return record
 
-    def prepare_args(self, start: datetime, end: datetime, **kwargs) -> None:
+    def prepare_args(self, start: datetime, end: datetime, seed: int = None, **kwargs) -> None:
         """
         When the model is a source code, the args file is a plain text file with the required
         input arguments. At minimum, it consists of the start and end of the forecast
@@ -536,7 +537,8 @@ class TimeDependentModel(Model):
 
         The values are merged in the same order for every format (txt, json, yml): the
         template in the model's input folder, then ``kwargs``, then ``func_kwargs`` from the
-        model configuration, and last the window dates, which always win.
+        model configuration, and last the window dates and the task ``seed`` (if given), which
+        always win.
         """
         window_str = timewindow2str([start, end])
 
@@ -577,6 +579,8 @@ class TimeDependentModel(Model):
             data.update(self.func_kwargs or {})
             data["start_date"] = start.isoformat()
             data["end_date"] = end.isoformat()
+            if seed is not None:
+                data["seed"] = seed
             dump_kv(dest_path, data)
 
         elif suffix == ".json":
@@ -588,6 +592,8 @@ class TimeDependentModel(Model):
             base.update(self.func_kwargs or {})
             base["start_date"] = start.isoformat()
             base["end_date"] = end.isoformat()
+            if seed is not None:
+                base["seed"] = seed
 
             with open(dest_path, "w") as f:
                 json.dump(base, f, indent=2)
@@ -615,6 +621,8 @@ class TimeDependentModel(Model):
             nested_update(data, self.func_kwargs or {})
             data["start_date"] = start.isoformat()
             data["end_date"] = end.isoformat()
+            if seed is not None:
+                data["seed"] = seed
             with open(dest_path, "w") as f:
                 yaml.safe_dump(data, f, indent=2)
 
@@ -630,10 +638,6 @@ class TimeDependentModel(Model):
             start: start date of the forecast timewindow
             end: end date of the forecast timewindow
             **kwargs: represents additional model arguments (name/value pair)
-
-        The values are merged in the same order for every format (txt, json, yml): the
-        template in the model's input folder, then ``kwargs``, then ``func_kwargs`` from the
-        model configuration, and last the window dates, which always win.
         """
         window_str = timewindow2str([start, end])
 

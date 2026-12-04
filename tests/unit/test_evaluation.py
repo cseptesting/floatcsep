@@ -74,6 +74,24 @@ class TestEvaluation(unittest.TestCase):
         with self.assertRaises(AttributeError):
             Evaluation("N", "poisson_evaluations.number_test", plot_func="plot_nothing")
 
+    def test_seed_passed_if_taken(self):
+        calls = []
+
+        def with_seed(fc, cat, seed=None):
+            calls.append(seed)
+
+        def without(fc, cat):
+            calls.append("none")
+
+        for f in (with_seed, without):
+            e = Evaluation("N", f, type="consistency")
+            e.results_repo = MagicMock()
+            e.prepare_args = MagicMock(return_value=(1, 2))
+            model = MagicMock()
+            model.name = "m"
+            e.compute("w", model, seed=7)
+        self.assertEqual(calls, [7, "none"])
+
     def test_not_applicable_is_written(self):
         e = Evaluation("N", lambda *a: None, type="consistency")
         e.results_repo = MagicMock()

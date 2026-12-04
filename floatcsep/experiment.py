@@ -28,6 +28,7 @@ from floatcsep.utils.helpers import (
     read_input_cfg,
     timewindow2str,
     parse_nested_dicts,
+    task_seed,
 )
 from floatcsep.infrastructure.engine import Task, TaskGraph
 from floatcsep.infrastructure.ledger import Ledger
@@ -462,6 +463,7 @@ class Experiment:
             region=self.region,
             force=self.force_rerun,
             ledger=self.ledger,
+            seed=self.seed,
         )
 
     def run(self) -> None:
@@ -474,9 +476,6 @@ class Experiment:
          - Memory monitor?
          - Queuer?
         """
-
-        if self.seed:
-            numpy.random.seed(self.seed)
 
         if self.run_mode == "parallel":
             cpu_count = os.cpu_count() or 4
@@ -675,6 +674,7 @@ def plan_tasks(
     region=None,
     force: bool = False,
     ledger: Ledger = None,
+    seed: int = None,
 ) -> TaskGraph:
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
@@ -701,6 +701,10 @@ def plan_tasks(
         region: Testing region, passed to the evaluations.
         force: Whether to recreate existing forecasts (without a ledger).
         ledger: Run ledger. If given, it decides which tasks run.
+        seed: Experiment seed. Each evaluation whose function takes a ``seed``, and each model
+            with ``seed`` in its ``func_kwargs``, gets its own seed derived from this one (or
+            from its own ``seed``, if an integer) and its task key, see
+            :func:`~floatcsep.utils.helpers.task_seed`. The seed is part of the task spec.
 
     Returns:
         The task graph.
@@ -741,14 +745,22 @@ def plan_tasks(
         for m in models:
             src = bool(getattr(m, "func", None))
             deps = [("input_catalog", None, w, None)] if td and src else []
+            kw = {"tstring": w, "force": force or (src and ledger is not None)}
+            spec = specs[m.name]
+            fk = getattr(m, "func_kwargs", None) or {}
+            if src and "seed" in fk:
+                base = fk["seed"] if isinstance(fk["seed"], int) else seed
+                if base is not None:
+                    kw["seed"] = task_seed(base, fc(m.name, w))
+                    spec = {**spec, "seed": kw["seed"]}
             graph.add(
                 Task(
                     "forecast",
                     m.create_forecast,
                     model=m.name,
                     window=w,
-                    kwargs={"tstring": w, "force": force or (src and ledger is not None)},
-                    spec=specs[m.name],
+                    kwargs=kw,
+                    spec=spec,
                     outputs=[m.registry.get_forecast_key(w)],
                     always=not src,
                     adopt=True,
@@ -758,9 +770,13 @@ def plan_tasks(
 
     for t in tests:
         ref = by_name[t.ref_model] if t.ref_model else None
-        spec = t.fingerprint()
+        base = t.func_kwargs.get("seed", seed) if t.takes_seed else None
 
         def add(m, w, kw, deps):
+            key = ("evaluation", m.name, w, t.name)
+            spec = t.fingerprint()
+            if base is not None:
+                kw["seed"] = spec["seed"] = task_seed(base, key)
             graph.add(
                 Task(
                     "evaluation",
