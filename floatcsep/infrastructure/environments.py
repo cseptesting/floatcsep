@@ -19,6 +19,8 @@ import docker
 import yaml
 from docker.errors import ImageNotFound, APIError
 
+from floatcsep.utils.helpers import dir_hash
+
 
 log = logging.getLogger("floatLogger")
 
@@ -95,8 +97,8 @@ class EnvironmentManager(ABC):
     @property
     def env_prefix(self) -> str:
         """Base name and model directory hash, shared by every env built for this model."""
-        dir_hash = hashlib.md5(self.model_directory.encode()).hexdigest()[:8]
-        return f"{self.base_name}_{dir_hash}"
+        path_hash = hashlib.md5(self.model_directory.encode()).hexdigest()[:8]
+        return f"{self.base_name}_{path_hash}"
 
     def generate_env_name(self) -> str:
         """
@@ -134,25 +136,7 @@ class EnvironmentManager(ABC):
                 md5.update(path.name.encode())
                 md5.update(path.read_bytes())
             return md5.hexdigest()
-        for dirpath, dirs, files in os.walk(root):
-            dirs[:] = sorted(
-                d
-                for d in dirs
-                if not (Path(dirpath) == root and d in self.SKIP_DIRS)
-                and not d.startswith(".")
-                and d != "__pycache__"
-                and not d.endswith(".egg-info")
-                and not Path(dirpath, d, "pyvenv.cfg").exists()
-            )
-            for fn in sorted(files):
-                path = Path(dirpath, fn)
-                if not path.is_file():
-                    continue
-                md5.update(path.relative_to(root).as_posix().encode())
-                with open(path, "rb") as f:
-                    for chunk in iter(lambda: f.read(1 << 20), b""):
-                        md5.update(chunk)
-        return md5.hexdigest()
+        return dir_hash(root, self.SKIP_DIRS)
 
     def is_stale(self, name: str) -> bool:
         """True for envs of this model built from other specs, or named before hashing."""

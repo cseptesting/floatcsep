@@ -1,9 +1,13 @@
 import argparse
 import logging
+from collections import Counter
 from pathlib import Path
+
+import yaml
 
 from floatcsep import __version__
 from floatcsep.experiment import Experiment, ExperimentComparison
+from floatcsep.infrastructure.ledger import Ledger
 from floatcsep.infrastructure.logger import setup_logger, set_console_log_level
 from floatcsep.postprocess.plot_handler import (
     plot_results,
@@ -212,6 +216,42 @@ def serve(config: str, out: str = None, port: int = 8765, no_browser: bool = Fal
     serve_dashboard(folder, port=port, open_browser=not no_browser)
 
 
+def status(config: str, **_) -> None:
+    """
+    Prints the state of an experiment run from its ledger (``<run_dir>/ledger.db``): the
+    number of tasks of each kind by status, and the failed and stale tasks. It does not load
+    the experiment, so it needs no catalog, models or Docker.
+
+    Example usage from a terminal:
+    ::
+
+        floatcsep status <config>
+
+    Args:
+        config (str): Path to the experiment configuration file (YAML format).
+    """
+    with open(config) as f:
+        cfg = yaml.safe_load(f)
+    root = Path(config).resolve().parent / cfg.get("path", "")
+    path = root / cfg.get("run_dir", "results") / "ledger.db"
+    if not path.exists():
+        log.info(f"No ledger found at {path}")
+        return
+    rows = Ledger(path, root).rows()
+    counts = Counter((r["kind"], r["status"]) for r in rows)
+    log.info(f"Ledger {path}: {len(rows)} tasks")
+    for kind in dict.fromkeys(r["kind"] for r in rows):
+        line = ", ".join(f"{n} {st}" for (k, st), n in sorted(counts.items()) if k == kind)
+        log.info(f"  {kind}: {line}")
+    for st in ("failed", "stale"):
+        sel = [r for r in rows if r["status"] == st]
+        if sel:
+            log.info(f"{st.capitalize()} tasks:")
+        for r in sel:
+            name = " ".join(r[k] for k in ("kind", "model", "window", "test") if r[k])
+            log.info(f"  {name}" + (f": {r['error']}" if r["error"] else ""))
+
+
 def reproduce(config: str, **kwargs) -> None:
     """
     Reproduces the results of a previously run experiment.
@@ -275,7 +315,7 @@ def floatcsep() -> None:
     parser.add_argument(
         "func",
         type=str,
-        choices=["run", "stage", "plot", "view", "export", "serve", "reproduce"],
+        choices=["run", "stage", "plot", "view", "export", "serve", "reproduce", "status"],
         help="Run a calculation",
     )
     parser.add_argument("config", type=str, help="Experiment Configuration file")
@@ -286,6 +326,11 @@ def floatcsep() -> None:
         "-t", "--timestamp", action="store_true", default=False, help="Timestamp results"
     )
 
+    parser.add_argument(
+        "--rerun-stale",
+        action="store_true",
+        help="Rerun tasks whose inputs changed since they ran (see `floatcsep status`)",
+    )
     parser.add_argument("-o", "--out", type=str, help="Dashboard output folder (export/serve)")
     parser.add_argument("-p", "--port", type=int, help="Port for `serve` (default 8765)")
     parser.add_argument(

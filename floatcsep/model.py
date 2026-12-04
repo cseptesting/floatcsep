@@ -15,7 +15,12 @@ from floatcsep.infrastructure.environments import EnvironmentFactory, DockerMana
 from floatcsep.infrastructure.registries import ModelRegistry
 from floatcsep.infrastructure.repositories import ForecastRepository, GriddedForecastRepository
 from floatcsep.utils.accessors import from_zenodo, from_git
-from floatcsep.utils.helpers import timewindow2str, str2timewindow, parse_nested_dicts
+from floatcsep.utils.helpers import (
+    timewindow2str,
+    str2timewindow,
+    parse_nested_dicts,
+    source_version,
+)
 
 log = logging.getLogger("floatLogger")
 
@@ -231,6 +236,10 @@ class TimeIndependentModel(Model):
             tstring, name=self.name, region=region, forecast_unit=self.forecast_unit
         )
 
+    def fingerprint(self) -> dict:
+        """Configuration that defines the model's forecasts, hashed by the run ledger."""
+        return {"path": self.registry.rel(self.registry.path).as_posix(), "unit": self.forecast_unit}
+
     def create_forecast(self, tstring: str, **kwargs) -> None:
         """
         Creates a forecast from the model source and a given time window.
@@ -365,6 +374,23 @@ class TimeDependentModel(Model):
         if not target_dir.exists() or not target_dir.is_dir():
             raise FileNotFoundError(f"Expected TD model directory at: {target_dir}")
 
+    def fingerprint(self) -> dict:
+        """
+        Configuration that defines the model's forecasts, hashed by the run ledger: the run
+        command, its arguments, the args template and the source version (see
+        :func:`~floatcsep.utils.helpers.source_version`).
+        """
+        if not self.func:
+            return {"path": self.registry.rel(self.registry.path).as_posix()}
+        tpl = self.registry.get_args_template_path()
+        return {
+            "func": self.func,
+            "func_kwargs": self.func_kwargs,
+            "build": self.build,
+            "args": tpl.read_text() if tpl.is_file() else None,
+            "source": source_version(self.registry.path),
+        }
+
     def get_forecast(
         self, tstring: Union[str, list] = None, region=None
     ) -> Union[GriddedForecast, CatalogForecast, List[GriddedForecast], List[CatalogForecast]]:
@@ -417,7 +443,13 @@ class TimeDependentModel(Model):
         """
         start_date, end_date = str2timewindow(tstring)
 
-        # Model src is a func or binary
+        if not self.func:
+            if not self.registry.forecast_exists(tstring):
+                raise FileNotFoundError(
+                    f"Forecast of {self.name} for {tstring} not found at"
+                    f" {self.registry.get_forecast_key(tstring)}"
+                )
+            return
         if not kwargs.get("force") and self.registry.forecast_exists(tstring):
             log.info(f"Forecast for {tstring} of model {self.name} already exists")
             return

@@ -288,6 +288,15 @@ class Evaluation:
         else:
             self.results_repo.write_result(evaluation_result, self, model, timewindow)
 
+    def fingerprint(self) -> dict:
+        """Configuration that defines the test's results, hashed by the run ledger."""
+        return {
+            "func": f"{self.func.__module__}.{self.func.__name__}",
+            "func_kwargs": self.func_kwargs,
+            "ref_model": self.ref_model,
+            "type": self.type,
+        }
+
     def read_results(
         self, window: Union[str, Sequence[datetime.datetime]], models: Union[Model, List[Model]]
     ) -> List:

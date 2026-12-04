@@ -1,9 +1,12 @@
 # python libraries
 import copy
 import functools
+import hashlib
 import logging
 import os
 import re
+import subprocess
+from pathlib import Path
 from datetime import datetime, date
 from typing import Union, Mapping, Sequence, Any, Optional
 
@@ -91,6 +94,59 @@ def parse_csep_func(func):
             f"Evaluation/Plot/Region function {func} has not yet been"
             f" implemented in floatcsep or pycsep"
         )
+
+
+def dir_hash(root: Union[str, Path], skip: Sequence[str] = ("input", "forecasts")) -> str:
+    """
+    MD5 of the files (paths and contents) of a folder, skipping the top-level folders in
+    ``skip`` and, at any level, hidden folders, ``__pycache__``, ``*.egg-info`` and virtual
+    environments.
+    """
+    root = Path(root)
+    md5 = hashlib.md5()
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not (Path(dirpath) == root and d in skip)
+            and not d.startswith(".")
+            and d != "__pycache__"
+            and not d.endswith(".egg-info")
+            and not Path(dirpath, d, "pyvenv.cfg").exists()
+        )
+        for fn in sorted(files):
+            path = Path(dirpath, fn)
+            if not path.is_file():
+                continue
+            md5.update(path.relative_to(root).as_posix().encode())
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    md5.update(chunk)
+    return md5.hexdigest()
+
+
+def source_version(path: Union[str, Path]) -> str:
+    """
+    Version of a model source folder. For the root of a git repository, the commit plus a hash
+    of the uncommitted changes to tracked files (``git:{commit}:{diff hash}``), so files the
+    model writes at run time do not count. Otherwise the :func:`dir_hash` of the folder
+    (``md5:{hash}``).
+    """
+    path = Path(path)
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(path), *args], capture_output=True, check=True
+        ).stdout
+
+    try:
+        if Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() == path.resolve():
+            head = git("rev-parse", "HEAD").decode().strip()
+            diff = hashlib.md5(git("diff", "HEAD")).hexdigest()[:12]
+            return f"git:{head}:{diff}"
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    return f"md5:{dir_hash(path)}"
 
 
 def parse_timedelta_string(window, exp_class="ti"):

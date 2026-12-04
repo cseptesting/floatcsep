@@ -27,6 +27,7 @@ from floatcsep.utils.helpers import (
     parse_nested_dicts,
 )
 from floatcsep.infrastructure.engine import Task, TaskGraph
+from floatcsep.infrastructure.ledger import Ledger
 from floatcsep.infrastructure.logger import log_models_tree, log_results_tree
 
 log = logging.getLogger("floatLogger")
@@ -225,11 +226,12 @@ class Experiment:
         )
         self.tests = self.set_tests(tests or kwargs.get("test_config"))
 
-        self.tasks = []
         self.task_graph = None
 
         self.report_hook = report_hook if report_hook else {}
         self.force_rerun = kwargs.get("force_rerun", False)
+        self.rerun_stale = kwargs.get("rerun_stale", False)
+        self.ledger = None
 
     def __getattr__(self, item: str) -> object:
         """
@@ -431,14 +433,22 @@ class Experiment:
         log_results_tree(log, self.registry)
 
         log.info("Setting up experiment's tasks")
+        self.ledger = Ledger(
+            Path(self.registry.run_dir, "ledger.db"),
+            self.registry.workdir,
+            rerun_stale=self.rerun_stale,
+            force=self.force_rerun,
+        )
         self.task_graph = plan_tasks(
             timewindow2str(self.time_windows),
             self.models,
             self.tests,
             self.catalog_repo,
+            self.registry,
             td=self.exp_class in ("td", "time_dependent"),
             region=self.region,
             force=self.force_rerun,
+            ledger=self.ledger,
         )
 
     def run(self) -> None:
@@ -465,6 +475,16 @@ class Experiment:
         log_models_tree(log, self.registry, self.time_windows)
         log.debug("Post-run result summary")
         log_results_tree(log, self.registry)
+
+        ledger = self.__dict__.get("ledger")
+        stale = ledger.stale if ledger else []
+        if stale:
+            names = "\n".join(f"  {self.task_graph.tasks[k]}" for k in stale[:20])
+            more = f"\n  ... and {len(stale) - 20} more" if len(stale) > 20 else ""
+            log.warning(
+                f"{len(stale)} tasks are stale (their inputs changed since they ran) and kept"
+                f" their old outputs:\n{names}{more}\nRerun them with --rerun-stale"
+            )
 
         failed = self.task_graph.failed
         if failed:
@@ -636,77 +656,119 @@ def plan_tasks(
     models: List[Model],
     tests: List[Evaluation],
     catalogs: CatalogRepository,
+    registry: ExperimentRegistry,
     td: bool = False,
     region=None,
     force: bool = False,
+    ledger: Ledger = None,
 ) -> TaskGraph:
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
-    keyed by ``(kind, model, window, test)`` and linked to the tasks it depends on.
+    keyed by ``(kind, model, window, test)`` and linked to the tasks whose outputs it uses.
 
-    * A forecast needs the test catalog (and the input catalog if time-dependent) of its window.
-    * A consistency test needs the forecast of its window, a comparative test also the
-      reference forecast.
-    * A sequential test needs the forecasts of all windows, a batch test the forecasts of all
-      models in the last window.
+    * A forecast of a time-dependent model run from source needs the input catalog of its
+      window.
+    * A consistency test needs the forecast and test catalog of its window, a comparative test
+      also the reference forecast.
+    * A sequential test needs the forecasts and test catalogs of all windows, a batch test the
+      forecasts of all models in the last window.
 
     Windows go one after the other, so in sequential mode each window's input catalog is
-    written right before its forecasts.
+    written right before its forecasts. Catalogs and forecasts given as files are always
+    (re)read; forecasts run from source and evaluations are run when the ledger says so.
 
     Args:
         windows: Time window strings.
         models: Experiment models.
         tests: Experiment evaluations.
         catalogs: The experiment catalog repository.
+        registry: The experiment registry, with its tree built.
         td: Whether input catalogs are needed (time-dependent experiment).
         region: Testing region, passed to the evaluations.
-        force: Whether to recreate existing forecasts.
+        force: Whether to recreate existing forecasts (without a ledger).
+        ledger: Run ledger. If given, it decides which tasks run.
 
     Returns:
         The task graph.
     """
-    graph = TaskGraph()
+    graph = TaskGraph(ledger=ledger)
     by_name = {m.name: m for m in models}
+    specs = {m.name: m.fingerprint() for m in models}
+    tdm = [m for m in models if isinstance(m, TimeDependentModel)]
 
     def fc(m, w):
         return "forecast", m, w, None
 
+    def cat(w):
+        return "test_catalog", None, w, None
+
     for w in windows:
-        cats = [("test_catalog", None, w, None)]
-        graph.add(Task("test_catalog", catalogs.set_test_cats, window=w, kwargs={"tstring": w}))
+        graph.add(
+            Task(
+                "test_catalog",
+                catalogs.set_test_cats,
+                window=w,
+                kwargs={"tstring": w},
+                outputs=[registry.get_test_catalog_key(w)],
+                always=True,
+            )
+        )
         if td:
-            cats.append(("input_catalog", None, w, None))
             graph.add(
                 Task(
                     "input_catalog",
                     catalogs.set_input_cats,
                     window=w,
                     kwargs={"tstring": w, "models": models},
+                    outputs=[m.registry.get_input_catalog_key(w) for m in tdm],
+                    always=True,
                 )
             )
         for m in models:
-            deps = cats if isinstance(m, TimeDependentModel) else cats[:1]
+            src = bool(getattr(m, "func", None))
+            deps = [("input_catalog", None, w, None)] if td and src else []
             graph.add(
                 Task(
                     "forecast",
                     m.create_forecast,
                     model=m.name,
                     window=w,
-                    kwargs={"tstring": w, "force": force},
+                    kwargs={"tstring": w, "force": force or (src and ledger is not None)},
+                    spec=specs[m.name],
+                    outputs=[m.registry.get_forecast_key(w)],
+                    always=not src,
+                    adopt=True,
                 ),
                 deps,
             )
 
     for t in tests:
         ref = by_name[t.ref_model] if t.ref_model else None
+        spec = t.fingerprint()
+
+        def add(m, w, kw, deps):
+            graph.add(
+                Task(
+                    "evaluation",
+                    t.compute,
+                    m.name,
+                    w,
+                    t.name,
+                    kw,
+                    spec=spec,
+                    outputs=[registry.get_result_key(w, t.name, m.name)],
+                ),
+                deps,
+            )
+
         if t.type in ("consistency", "comparative"):
             for w in windows:
                 for m in models:
-                    deps = [fc(m.name, w)] + ([fc(ref.name, w)] if ref else [])
+                    deps = [fc(m.name, w)] + ([fc(ref.name, w)] if ref else []) + [cat(w)]
                     kw = {"timewindow": w, "model": m, "region": region}
                     if t.type == "comparative":
                         kw["ref_model"] = ref
-                    graph.add(Task("evaluation", t.compute, m.name, w, t.name, kw), deps)
+                    add(m, w, kw, deps)
         elif t.type in ("sequential", "sequential_comparative"):
             for m in models:
                 deps = [fc(m.name, w) for w in windows]
@@ -714,13 +776,12 @@ def plan_tasks(
                 if t.type == "sequential_comparative":
                     kw["ref_model"] = ref
                     deps += [fc(ref.name, w) for w in windows]
-                graph.add(Task("evaluation", t.compute, m.name, windows[-1], t.name, kw), deps)
+                add(m, windows[-1], kw, deps + [cat(w) for w in windows])
         elif t.type == "batch":
             w = windows[-1]
             for m in models:
                 kw = {"timewindow": w, "ref_model": models, "model": m, "region": region}
-                deps = [fc(i.name, w) for i in models]
-                graph.add(Task("evaluation", t.compute, m.name, w, t.name, kw), deps)
+                add(m, w, kw, [fc(i.name, w) for i in models] + [cat(w)])
     return graph
 
 

@@ -268,7 +268,8 @@ class CatalogRepository:
     def set_test_cats(self, tstring: str, fmt: str = "json") -> None:
         """
         Filters the complete experiment catalog to a test sub-catalog bounded by the test
-        time-window. Writes it to filepath defined in :attr:`Experiment.registry`
+        time-window. Writes it to filepath defined in :attr:`Experiment.registry`, unless the
+        file already holds the same events, so its access date (and hash) stay the same.
 
         Args:
             tstring (str): Time window string
@@ -298,6 +299,11 @@ class CatalogRepository:
         if self.region and sub_cat.get_number_of_events() > 0:
             sub_cat.filter_spatial(region=self.region, in_place=True)
 
+        if isfile(test_cat_name):
+            old = getattr(CatalogParser, fmt)(test_cat_name)
+            if old.data.dtype == sub_cat.data.dtype and old.data.tobytes() == sub_cat.data.tobytes():
+                log.debug("[Catalogs] Testing catalog unchanged, kept as is")
+                return
         writer = getattr(CatalogSerializer, fmt)
         writer(catalog=sub_cat, filename=test_cat_name)
 

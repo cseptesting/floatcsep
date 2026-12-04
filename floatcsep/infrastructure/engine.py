@@ -6,6 +6,7 @@ from time import perf_counter
 from typing import Any, Callable, Iterable, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from floatcsep.infrastructure.environments import DockerManager
+from floatcsep.infrastructure.ledger import now
 import logging
 
 log = logging.getLogger("floatLogger")
@@ -24,6 +25,11 @@ class Task:
         window (str): Time window string of the task, if any.
         test (str): Name of the evaluation, if any.
         kwargs (dict): Keyword arguments passed to ``func``.
+        spec (dict): Configuration of the task, hashed by the run ledger as its inputs.
+        outputs (list): Files the task writes.
+        always (bool): Run the task even if the ledger has it as done (e.g. cheap catalog
+            filters, or forecasts given as files).
+        adopt (bool): Record existing outputs as done if the ledger has no row of the task.
     """
 
     kind: str
@@ -32,6 +38,10 @@ class Task:
     window: Optional[str] = None
     test: Optional[str] = None
     kwargs: dict = field(default_factory=dict)
+    spec: Any = None
+    outputs: list = field(default_factory=list)
+    always: bool = False
+    adopt: bool = False
 
     @property
     def key(self) -> tuple:
@@ -47,10 +57,16 @@ class Task:
 class TaskGraph:
     """
     Graph of the experiment tasks, keyed by :attr:`Task.key`. A task can only depend on tasks
-    already in the graph, so the insertion order is a valid sequential order.
+    already in the graph, so the insertion order is a valid sequential order. With a
+    :class:`~floatcsep.infrastructure.ledger.Ledger`, tasks that are done and unchanged are
+    skipped and every task run is recorded.
+
+    Args:
+        ledger: Run ledger, optional.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, ledger=None) -> None:
+        self.ledger = ledger
         self.tasks = OrderedDict()
         self.deps = {}
         self.failed = OrderedDict()
@@ -82,11 +98,23 @@ class TaskGraph:
         return task
 
     def _run_task(self, task: Task) -> Any:
-        t0 = perf_counter()
+        if self.ledger is not None:
+            run, inputs = self.ledger.check(task, self.deps[task.key])
+            if not run:
+                log.debug(f"[Engine] Up to date {task}")
+                return None
+        started, t0 = now(), perf_counter()
+        error = None
         try:
             return task.run()
+        except BaseException as e:
+            error = e
+            raise
         finally:
-            self.profiler.record(task, (perf_counter() - t0) * 1000.0)
+            dt = perf_counter() - t0
+            self.profiler.record(task, dt * 1000.0)
+            if self.ledger is not None:
+                self.ledger.record(task, inputs, started, dt, error)
 
     def _skip(self, key: tuple) -> bool:
         if any(d in self.failed for d in self.deps[key]):
