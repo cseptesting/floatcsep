@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import inspect
 import logging
 import os
@@ -305,12 +306,26 @@ class Evaluation:
             return False
 
     def fingerprint(self) -> dict:
-        """Configuration that defines the test's results, hashed by the run ledger."""
+        """
+        Configuration that defines the test's results, hashed by the run ledger. For a test
+        outside pyCSEP and floatCSEP, the hash of its module source is included, so editing a
+        custom test makes its results stale. pyCSEP and floatCSEP are covered by their
+        versions, recorded in the ledger without invalidating results.
+        """
+        mod = self.func.__module__
+        src = None
+        if mod.split(".")[0] not in ("csep", "floatcsep"):
+            try:
+                path = inspect.getsourcefile(self.func)
+                src = hashlib.sha256(open(path, "rb").read()).hexdigest() if path else None
+            except (TypeError, OSError):
+                src = None
         return {
-            "func": f"{self.func.__module__}.{self.func.__name__}",
+            "func": f"{mod}.{self.func.__name__}",
             "func_kwargs": self.func_kwargs,
             "ref_model": self.ref_model,
             "type": self.type,
+            "module": src,
         }
 
     def read_results(

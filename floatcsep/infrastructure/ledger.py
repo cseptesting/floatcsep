@@ -66,6 +66,12 @@ class Ledger:
     * done with other inputs: stale. Run if ``rerun_stale``, otherwise keep the old outputs and
       list the task in :attr:`stale`.
 
+    The floatCSEP and pyCSEP versions are recorded in each row but are not part of the inputs,
+    so a new version does not make results stale; rerun with ``force_rerun: true`` to
+    recompute them with it. Each task run also writes its row as a run record
+    (``.<output>.run.json``, hidden) next to its first output, so a ledger can be rebuilt from outputs
+    gathered from several hosts (:meth:`rebuild`).
+
     Args:
         path (str): Path of the SQLite file.
         root (str): Folder to which the output paths are stored relative.
@@ -206,8 +212,7 @@ class Ledger:
         its run record if it is a dict (e.g. environment, image digest and log of a model run).
         """
         sig = None if error else self.signature(task.outputs)
-        self._put(
-            task.key,
+        row = dict(
             status="failed" if error else "done",
             inputs=inputs,
             outputs=sig or [],
@@ -218,6 +223,34 @@ class Ledger:
             error=None if error is None else f"{error.__class__.__name__}: {error}",
             record=json.dumps(out, default=str) if isinstance(out, dict) else None,
         )
+        self._put(task.key, **row)
+        if sig and not task.always:
+            out = Path(task.outputs[0])
+            path = out.with_name(f".{out.name}.run.json")
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps({"key": list(task.key), **row}, indent=1, default=str))
+            os.replace(tmp, path)
+
+    def rebuild(self, folders: Sequence) -> int:
+        """
+        Fills the ledger from the run records (``*.run.json``) written next to the outputs,
+        e.g. after copying the outputs of runs made on other hosts into one run folder. A
+        record replaces the row of its task.
+
+        Args:
+            folders: Folders searched recursively for run records.
+
+        Returns:
+            The number of records read.
+        """
+        n = 0
+        for folder in folders:
+            for path in sorted(Path(folder).rglob("*.run.json")):
+                rec = json.loads(path.read_text())
+                key = rec.pop("key")
+                self._put(key, **{k: rec.get(k) for k in FIELDS[4:]})
+                n += 1
+        return n
 
     def close(self) -> None:
         with self.lock:

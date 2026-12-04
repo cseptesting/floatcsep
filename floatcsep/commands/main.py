@@ -216,6 +216,30 @@ def serve(config: str, out: str = None, port: int = 8765, no_browser: bool = Fal
     serve_dashboard(folder, port=port, open_browser=not no_browser)
 
 
+def ledger_path(config: str) -> tuple:
+    with open(config) as f:
+        cfg = yaml.safe_load(f)
+    root = Path(config).resolve().parent / cfg.get("path", "")
+    return root, root / cfg.get("run_dir", "results") / "ledger.db"
+
+
+def ledger(config: str, target: str = None, **_) -> None:
+    """
+    Ledger maintenance. ``floatcsep ledger rebuild <config>`` fills the run ledger from the run
+    records (``*.run.json``) found next to the outputs under the experiment folder, e.g. after
+    copying in the outputs of runs made on other hosts.
+
+    Args:
+        config (str): The action (``rebuild``).
+        target (str): Path to the experiment configuration file.
+    """
+    if config != "rebuild" or not target:
+        raise ValueError("Usage: floatcsep ledger rebuild <config>")
+    root, path = ledger_path(target)
+    n = Ledger(path, root).rebuild([root])
+    log.info(f"Ledger {path}: {n} run records read")
+
+
 def status(config: str, **_) -> None:
     """
     Prints the state of an experiment run from its ledger (``<run_dir>/ledger.db``): the
@@ -230,10 +254,7 @@ def status(config: str, **_) -> None:
     Args:
         config (str): Path to the experiment configuration file (YAML format).
     """
-    with open(config) as f:
-        cfg = yaml.safe_load(f)
-    root = Path(config).resolve().parent / cfg.get("path", "")
-    path = root / cfg.get("run_dir", "results") / "ledger.db"
+    root, path = ledger_path(config)
     if not path.exists():
         log.info(f"No ledger found at {path}")
         return
@@ -315,10 +336,21 @@ def floatcsep() -> None:
     parser.add_argument(
         "func",
         type=str,
-        choices=["run", "stage", "plot", "view", "export", "serve", "reproduce", "status"],
+        choices=[
+            "run",
+            "stage",
+            "plot",
+            "view",
+            "export",
+            "serve",
+            "reproduce",
+            "status",
+            "ledger",
+        ],
         help="Run a calculation",
     )
     parser.add_argument("config", type=str, help="Experiment Configuration file")
+    parser.add_argument("target", type=str, nargs="?", help="Config file of `ledger rebuild`")
     parser.add_argument(
         "-l", "--logging", action="store_true", default=False, help="Don't log experiment"
     )

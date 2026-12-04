@@ -21,6 +21,7 @@ from floatcsep.utils.helpers import (
     str2timewindow,
     parse_nested_dicts,
     source_version,
+    dir_hash,
 )
 
 log = logging.getLogger("floatLogger")
@@ -403,18 +404,23 @@ class TimeDependentModel(Model):
     def fingerprint(self) -> dict:
         """
         Configuration that defines the model's forecasts, hashed by the run ledger: the run
-        command, its arguments, the args template and the source version (see
-        :func:`~floatcsep.utils.helpers.source_version`).
+        command, its arguments, the args template, the source version (see
+        :func:`~floatcsep.utils.helpers.source_version`), the static data in ``data/`` (also
+        for git models, whose data may be untracked) and the built environment (image digest
+        or installed packages).
         """
         if not self.func:
             return {"path": self.registry.rel(self.registry.path).as_posix()}
         tpl = self.registry.get_args_template_path()
+        data = Path(self.registry.path, "data")
         return {
             "func": self.func,
             "func_kwargs": self.func_kwargs,
             "build": self.build,
             "args": tpl.read_text() if tpl.is_file() else None,
             "source": source_version(self.registry.path),
+            "data": dir_hash(data, skip=()) if data.is_dir() else None,
+            "env": self.environment.lock() if hasattr(self, "environment") else None,
         }
 
     def get_forecast(
