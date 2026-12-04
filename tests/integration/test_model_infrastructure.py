@@ -43,8 +43,10 @@ class TestModelRegistryIntegration(TestCase):
 
     def test_time_independent_model_get_forecast(self):
         tstring = "2023-01-01_2023-01-02"
-        self.time_independent_model.repository.forecasts[tstring] = "forecast"
-        forecast = self.time_independent_model.get_forecast(tstring)
+        with patch.object(
+            self.time_independent_model.repository, "load_forecast", return_value="forecast"
+        ):
+            forecast = self.time_independent_model.get_forecast(tstring)
         self.assertEqual(forecast, "forecast")
 
     def test_time_independent_model_get_forecast_real(self):

@@ -87,6 +87,7 @@ class TaskGraph:
         self.tasks = OrderedDict()
         self.deps = {}
         self.failed = OrderedDict()
+        self.pending = []
         self.profiler = Profiler()
 
     @property

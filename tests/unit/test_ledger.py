@@ -114,6 +114,15 @@ class TestLedger(unittest.TestCase):
         self.assertTrue(row["host"])
         self.assertEqual(len(g.ledger.rows()), 3)
 
+    def test_pending_runs_later(self):
+        ledger = Ledger(self.root / "ledger.db", self.root)
+        ledger.mark(("evaluation", "m", "w", "N"), "pending")
+        self.assertEqual(ledger.get(("evaluation", "m", "w", "N"))["status"], "pending")
+        self.graph(ledger=ledger).run()
+        self.assertEqual(self.calls, ["cat", "fc", "res"])
+        ledger.mark(("evaluation", "m", "w", "N"), "pending")
+        self.assertEqual(ledger.get(("evaluation", "m", "w", "N"))["status"], "done")
+
     def test_run_records_and_rebuild(self):
         self.graph().run()
         rec = Path(self.root, ".fc.run.json")

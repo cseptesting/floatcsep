@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from datetime import datetime, date
+from datetime import datetime, date, time
 from typing import Union, Mapping, Sequence, Any, Optional
 
 import matplotlib
@@ -423,7 +423,9 @@ def read_input_cfg(input_config, region_config=None, **kwargs):
 def timewindow2str(datetimes: Sequence) -> Union[str, list[str]]:
     """
     Converts a time window (list/tuple of datetimes) to a string that represents it.  Can be a
-    single timewindow or a list of time windows.
+    single timewindow or a list of time windows. Windows that start at midnight are written as
+    dates (``2020-01-01_2020-01-02``), as always; windows that start at another hour are
+    written with their time (``2020-01-01T120000_2020-01-02T120000``).
 
     Args:
         datetimes: A sequence (of sequences) of datetimes, representing a list of time_windows
@@ -431,11 +433,17 @@ def timewindow2str(datetimes: Sequence) -> Union[str, list[str]]:
     Returns:
         A sequence of strings for each time window
     """
+
+    def fmt(window):
+        if window[0].time() == time(0):
+            return "_".join(j.date().isoformat() for j in window)
+        return "_".join(j.strftime("%Y-%m-%dT%H%M%S") for j in window)
+
     if all(isinstance(i, datetime) for i in datetimes):
-        return "_".join([j.date().isoformat() for j in datetimes])
+        return fmt(datetimes)
 
     elif all(isinstance(i, (list, tuple)) for i in datetimes):
-        return ["_".join([j.date().isoformat() for j in i]) for i in datetimes]
+        return [fmt(i) for i in datetimes]
 
 
 def str2timewindow(
@@ -451,16 +459,18 @@ def str2timewindow(
     Returns:
         A list (of list) containing the pair of datetimes objects
     """
+
+    def parse(s):
+        if "T" in s and ":" not in s:
+            return datetime.strptime(s, "%Y-%m-%dT%H%M%S")
+        return datetime.fromisoformat(s)
+
     if isinstance(tw_string, str):
-        start_date, end_date = [datetime.fromisoformat(i) for i in tw_string.split("_")]
+        start_date, end_date = [parse(i) for i in tw_string.split("_")]
         return start_date, end_date
 
     elif isinstance(tw_string, (list, tuple)):
-        datetimes = []
-        for twstr in tw_string:
-            start_date, end_date = [datetime.fromisoformat(i) for i in twstr.split("_")]
-            datetimes.append([start_date, end_date])
-        return datetimes
+        return [[parse(i) for i in twstr.split("_")] for twstr in tw_string]
 
 
 def time_windows_ti(

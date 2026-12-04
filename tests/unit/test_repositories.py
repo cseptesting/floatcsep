@@ -2,6 +2,7 @@ import datetime
 import json
 import os
 import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch, PropertyMock, mock_open
 
@@ -269,13 +270,37 @@ class TestCatalogRepository(unittest.TestCase):
 
     @patch("floatcsep.infrastructure.repositories.isfile", return_value=True)
     @patch("csep.load_catalog", return_value="csep catalog")
-    def test_set_catalog(self, mock_reader, mock_isfile):
+    def test_set_catalog_is_lazy(self, mock_reader, mock_isfile):
         self.mock_registry.rel.return_value = "catalog_path"
-
         self.catalog_repo.set_main_catalog("catalog_path", {}, {})
-
         self.assertEqual(self.catalog_repo.cat_path, "catalog_path")
-        self.assertEqual(self.catalog_repo._catalog, "csep catalog")
+        mock_reader.assert_not_called()
+        self.assertEqual(self.catalog_repo.catalog, "csep catalog")
+
+    def test_query_refresh(self):
+        calls = []
+
+        def query(catalog_id=None, **bounds):
+            calls.append(1)
+            return CSEPCatalog(data=[], catalog_id=catalog_id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = MagicMock()
+            registry.abs.side_effect = lambda *p: os.path.join(tmp, *[str(i) for i in p if i])
+            registry.rel.side_effect = lambda p: p
+            registry.run_dir = os.path.join(tmp, "results")
+            for refresh, n in (("never", 1), ("per_run", 2)):
+                calls.clear()
+                for f in Path(tmp).glob("*.json"):
+                    f.unlink()
+                repo = CatalogRepository(registry)
+                with patch.object(CatalogRepository, "query_bounds", return_value={}):
+                    repo.set_main_catalog({"source": query, "refresh": refresh}, {}, {})
+                    self.assertEqual(calls, [])
+                    repo.load(refresh=True)
+                    repo.load(refresh=True)
+                self.assertEqual(len(calls), n)
+            self.assertEqual(len(list(Path(tmp, "results", "catalogs").glob("catalog_*.json"))), 1)
 
 
 class TestCatalogFiltering(unittest.TestCase):

@@ -54,13 +54,8 @@ class TestModelFromFile(TestCase):
     def run_forecast_test(self, name, fname, start, end, expected_sum):
         model = self.init_model(name=name, path=fname)
         model.stage([[start, end]])
-        model.get_forecast(timewindow2str([start, end]))
-        numpy.testing.assert_almost_equal(
-            expected_sum,
-            model.repository.forecasts[
-                f"{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}"
-            ].data.sum(),
-        )
+        forecast = model.get_forecast(timewindow2str([start, end]))
+        numpy.testing.assert_almost_equal(expected_sum, forecast.data.sum())
 
     def test_forecast_ti_from_csv(self):
         """Parses forecast from csv file"""

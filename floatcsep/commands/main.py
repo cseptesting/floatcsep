@@ -363,6 +363,12 @@ def floatcsep() -> None:
         action="store_true",
         help="Rerun tasks whose inputs changed since they ran (see `floatcsep status`)",
     )
+    parser.add_argument(
+        "--now",
+        type=str,
+        help="Current time of an operational run (ISO, or 'now'): windows that end later,"
+        " plus the configured latency, are not evaluated yet",
+    )
     parser.add_argument("-o", "--out", type=str, help="Dashboard output folder (export/serve)")
     parser.add_argument("-p", "--port", type=int, help="Port for `serve` (default 8765)")
     parser.add_argument(

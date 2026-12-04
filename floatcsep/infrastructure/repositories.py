@@ -7,6 +7,7 @@ import threading
 from collections import OrderedDict
 from abc import ABC, abstractmethod
 from os.path import isfile, exists
+from pathlib import Path
 from typing import Sequence, Union, List, TYPE_CHECKING, Callable
 
 import csep
@@ -56,6 +57,9 @@ class CatalogRepository:
         """
         self.name = "CatalogRepository"
         self.cat_path = None
+        self.source = None
+        self.query = False
+        self.refresh = "never"
         self._catalog = None
         self.registry = registry
         self.time_config = {}
@@ -141,40 +145,74 @@ class CatalogRepository:
     @property
     def catalog(self) -> CSEPCatalog:
         """
-        Returns a CSEP catalog loaded from the given query function or a stored file if it
-        exists.
+        The main catalog, read on first use (see :meth:`load`). Setting up an experiment does
+        not query the network.
         """
+        if self._catalog is None and self.source is not None:
+            self.load()
         return self._catalog
 
     @catalog.setter
-    def catalog(self, cat: Union[Callable, CSEPCatalog, str]) -> None:
+    def catalog(self, cat: Union[Callable, CSEPCatalog, str, dict]) -> None:
+        """
+        Sets the catalog source: a file, a query function (e.g. ``query_bsi``) or a
+        :class:`~csep.core.catalogs.CSEPCatalog`. A query can be given as
+        ``{source: query_bsi, refresh: never|per_run}``: with ``never`` (default) the catalog is
+        queried once and the stored ``catalog.json`` is used afterwards, so plotting, export
+        and reproduce never query the network; with ``per_run`` every run queries it again and
+        keeps a snapshot in ``<run_dir>/catalogs``.
+        """
+        self.refresh = "never"
+        if isinstance(cat, dict):
+            self.refresh = cat.get("refresh", "never")
+            cat = cat.get("source")
+        if self.refresh not in ("never", "per_run"):
+            raise ValueError(f"catalog refresh must be 'never' or 'per_run', not {self.refresh}")
+        self.source = cat
+        self._catalog = None
+        self.query = False
         if cat is None:
-            self._catalog = None
             self.cat_path = None
-
-        elif isfile(self.registry.abs(cat)):
-            log.info(f"\tCatalog: {cat}")
-            try:
-                reader = getattr(CatalogParser, "json")
-                self._catalog = reader(self.registry.abs(cat))
-            except json.JSONDecodeError:
-                self._catalog = csep.load_catalog(self.registry.abs(cat))
+        elif isinstance(cat, CSEPCatalog):
+            self._catalog = cat
+            self.cat_path = self.registry.rel("catalog.json")
+            CatalogSerializer.json(catalog=cat, filename=self.registry.abs(self.cat_path))
+        elif isinstance(cat, str) and isfile(self.registry.abs(cat)):
             self.cat_path = self.registry.rel(cat)
             self.name = cat
+            log.info(f"\tCatalog: {cat}")
         else:
-            query_function = parse_csep_func(cat)
-            bounds = self.query_bounds()
-
-            self._catalog = query_function(catalog_id="catalog", **bounds)
+            parse_csep_func(cat)
+            self.query = True
             self.cat_path = self.registry.rel("catalog.json")
-            self.name = cat
-            writer = getattr(CatalogSerializer, "json")
-            writer(catalog=self._catalog, filename=self.registry.abs(self.cat_path))
+            self.name = cat if isinstance(cat, str) else getattr(cat, "__name__", "catalog")
+            log.info(f"\tCatalog: '{self.name}', stored at '{self.cat_path}'")
 
-            if isfile(self.registry.abs(self.cat_path)):
-                log.info(f"\tCatalog: stored " f"'{self.cat_path}' " f"from '{cat}'")
-            else:
-                log.info(f"\tCatalog: '{cat}'")
+    def load(self, refresh: bool = False) -> CSEPCatalog:
+        """
+        Reads the main catalog. A query catalog is queried if it was never stored, if
+        ``refresh`` is set and the catalog refresh is ``per_run``.
+
+        Args:
+            refresh: Query again a ``per_run`` catalog (done once at the start of a run).
+        """
+        path = self.registry.abs(self.cat_path)
+        if self.query and (not isfile(path) or (refresh and self.refresh == "per_run")):
+            bounds = self.query_bounds()
+            self._catalog = parse_csep_func(self.source)(catalog_id="catalog", **bounds)
+            CatalogSerializer.json(catalog=self._catalog, filename=path)
+            log.info(f"\tCatalog: stored '{self.cat_path}' from '{self.name}'")
+            if self.refresh == "per_run":
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
+                snap = Path(self.registry.run_dir, "catalogs", f"catalog_{stamp}.json")
+                snap.parent.mkdir(parents=True, exist_ok=True)
+                CatalogSerializer.json(catalog=self._catalog, filename=snap)
+        elif self._catalog is None or refresh:
+            try:
+                self._catalog = CatalogParser.json(path)
+            except json.JSONDecodeError:
+                self._catalog = csep.load_catalog(path)
+        return self._catalog
 
     def query_bounds(self) -> dict:
         """

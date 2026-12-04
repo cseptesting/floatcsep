@@ -186,7 +186,7 @@ class Ledger:
             log.info(f"[Ledger] Recording existing output of {task}")
             self._put(task.key, status="done", inputs=inputs, outputs=sig, error=None)
             return False, inputs
-        if row["status"] == "failed":
+        if row["status"] in ("failed", "pending"):
             return True, inputs
         sig = self.signature(task.outputs, row["outputs"])
         if sig is None:
@@ -230,6 +230,12 @@ class Ledger:
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(json.dumps({"key": list(task.key), **row}, indent=1, default=str))
             os.replace(tmp, path)
+
+    def mark(self, key: Sequence, status: str) -> None:
+        """Sets the status of a task that is not done (e.g. ``pending``)."""
+        row = self.get(key)
+        if row is None or row["status"] != "done":
+            self._put(key, status=status)
 
     def rebuild(self, folders: Sequence) -> int:
         """

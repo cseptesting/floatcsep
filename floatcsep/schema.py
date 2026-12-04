@@ -66,6 +66,8 @@ EXPERIMENT = {
     "rerun_stale",
     "concurrent_tasks",
     "executor",
+    "now",
+    "latency",
     *TIME,
     *REGION,
 }

@@ -8,9 +8,10 @@ import shutil
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Union, List, Dict, Sequence
+from typing import Union, List, Dict, Sequence, Optional
 
 import numpy
+import pandas
 import yaml
 import scipy
 
@@ -32,6 +33,7 @@ from floatcsep.utils.helpers import (
     parse_nested_dicts,
     task_seed,
     parse_bytes,
+    str2timewindow,
 )
 from floatcsep.infrastructure.engine import Task, TaskGraph
 from floatcsep.infrastructure.ledger import Ledger
@@ -241,6 +243,8 @@ class Experiment:
         self.report_hook = report_hook if report_hook else {}
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
+        self.now = parse_now(kwargs.get("now"))
+        self.latency = pandas.Timedelta(kwargs.get("latency") or 0).to_pytimedelta()
         self.executor = kwargs.get("executor", "threads")
         if self.executor not in ("threads", "processes"):
             raise ValueError(f"executor must be 'threads' or 'processes', not '{self.executor}'")
@@ -470,6 +474,9 @@ class Experiment:
             force=self.force_rerun,
             ledger=self.ledger,
             seed=self.seed,
+            catalog=self.registry.abs(self.catalog_repo.cat_path) if self.catalog_repo.cat_path else None,
+            now=self.now,
+            latency=self.latency,
         )
 
     def run(self) -> None:
@@ -483,6 +490,16 @@ class Experiment:
          - Queuer?
         """
 
+        repo = self.__dict__.get("catalog_repo")
+        if repo is not None and repo.source is not None:
+            repo.load(refresh=True)
+        ledger = self.__dict__.get("ledger")
+        pending = getattr(self.task_graph, "pending", [])
+        if pending:
+            if ledger:
+                for key in pending:
+                    ledger.mark(key, "pending")
+            log.info(f"{len(pending)} evaluations are pending until their windows can be tested")
         run = functools.partial(execute, self)
         threads = self.run_mode == "parallel" and self.__dict__.get("executor") != "processes"
         for m in self.models:
@@ -504,7 +521,6 @@ class Experiment:
         log.debug("Post-run result summary")
         log_results_tree(log, self.registry)
 
-        ledger = self.__dict__.get("ledger")
         stale = ledger.stale if ledger else []
         if stale:
             names = "\n".join(f"  {self.task_graph.tasks[k]}" for k in stale[:20])
@@ -689,6 +705,9 @@ def plan_tasks(
     force: bool = False,
     ledger: Ledger = None,
     seed: int = None,
+    catalog: str = None,
+    now: datetime.datetime = None,
+    latency: datetime.timedelta = datetime.timedelta(0),
 ) -> TaskGraph:
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
@@ -718,6 +737,11 @@ def plan_tasks(
             with ``seed`` in its ``func_kwargs``, gets its own seed derived from this one (or
             from its own ``seed``, if an integer) and its task key, see
             :func:`~floatcsep.utils.helpers.task_seed`. The seed is part of the task spec.
+        catalog: Path of the stored main catalog. A ``catalog`` task records its hash, and the
+            test and input catalogs depend on it.
+        now: Current time, for operational runs. Evaluations of windows that end after
+            ``now - latency`` are not planned and listed in :attr:`TaskGraph.pending`.
+        latency: Time to wait after a window ends before it is evaluated (catalog latency).
 
     Returns:
         The task graph.
@@ -732,9 +756,13 @@ def plan_tasks(
     def cat(w):
         return "test_catalog", None, w, None
 
+    main = []
+    if catalog:
+        main = [graph.add(Task("catalog", outputs=[catalog], always=True)).key]
     for w in windows:
         graph.add(
-            Task("test_catalog", window=w, outputs=[registry.get_test_catalog_key(w)], always=True)
+            Task("test_catalog", window=w, outputs=[registry.get_test_catalog_key(w)], always=True),
+            main,
         )
         if td:
             graph.add(
@@ -743,7 +771,8 @@ def plan_tasks(
                     window=w,
                     outputs=[m.registry.get_input_catalog_key(w) for m in tdm],
                     always=True,
-                )
+                ),
+                main,
             )
         for m in models:
             src = bool(getattr(m, "func", None))
@@ -775,6 +804,9 @@ def plan_tasks(
 
     def add(t, m, w, deps):
         key = ("evaluation", m.name, w, t.name)
+        if now is not None and str2timewindow(w)[1] + latency > now:
+            graph.pending.append(key)
+            return
         spec, kw = t.fingerprint(), {}
         base = t.func_kwargs.get("seed", seed) if t.takes_seed else None
         if base is not None:
@@ -815,6 +847,9 @@ def execute(exp: "Experiment", task: Task):
     Returns:
         What the task returns (e.g. the run record of a model run).
     """
+    if task.kind == "catalog":
+        exp.catalog_repo.catalog
+        return None
     if task.kind == "test_catalog":
         return exp.catalog_repo.set_test_cats(task.window)
     if task.kind == "input_catalog":
@@ -849,6 +884,17 @@ def init_worker(kwargs: dict) -> None:
 
 def execute_in_worker(task: Task):
     return execute(_worker["exp"], task)
+
+
+def parse_now(value) -> Optional[datetime.datetime]:
+    """The ``now`` of an operational run, from a datetime or an ISO string (naive, UTC)."""
+    if value is None or isinstance(value, datetime.datetime):
+        return value
+    if isinstance(value, datetime.date):
+        return datetime.datetime(value.year, value.month, value.day)
+    if value == "now":
+        return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    return datetime.datetime.fromisoformat(str(value))
 
 
 class ExperimentComparison:

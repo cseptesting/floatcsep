@@ -255,6 +255,7 @@ class TestExperiment(TestCase):
         w1, w2 = "2020-01-01_2020-01-02", "2020-01-02_2020-01-03"
         self.assertEqual(
             [
+                ("catalog", None, None, None),
                 ("test_catalog", None, w1, None),
                 ("input_catalog", None, w1, None),
                 ("forecast", "a", w1, None),
@@ -291,7 +292,7 @@ class TestExperiment(TestCase):
         with patch("floatcsep.experiment.log_models_tree"), patch(
             "floatcsep.experiment.log_results_tree"
         ):
-            with self.assertRaisesRegex(RuntimeError, "1 of 6 tasks failed"):
+            with self.assertRaisesRegex(RuntimeError, "1 of 7 tasks failed"):
                 exp.run()
         self.assertEqual(m.create_forecast.call_count, 2)
 
@@ -350,6 +351,21 @@ class TestExperiment(TestCase):
         g = plan_tasks(["w1", "w2"], models, tests, MagicMock())
         evals = [k[1:] for k in g.tasks if k[0] == "evaluation"]
         self.assertEqual(evals[:4], [("a", "w1", "N"), ("a", "w1", "S"), ("b", "w1", "N"), ("b", "w1", "S")])
+
+    def test_plan_tasks_pending(self):
+        import datetime as dt
+
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.registry, m.func_kwargs = "a", MagicMock(), {}
+        t = MagicMock(spec=Evaluation)
+        t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = "N", "consistency", None, False, {}
+        t.fingerprint.return_value = {}
+        w = ["2020-01-01_2020-01-02", "2020-01-02_2020-01-03"]
+        g = plan_tasks(w, [m], [t], MagicMock(), now=dt.datetime(2020, 1, 3, 12),
+                       latency=dt.timedelta(days=1))
+        self.assertIn(("evaluation", "a", w[0], "N"), g.tasks)
+        self.assertEqual(g.pending, [("evaluation", "a", w[1], "N")])
+        self.assertIn(("forecast", "a", w[1], None), g.tasks)
 
     def test_plan_tasks_seeds(self):
         m = MagicMock(spec=TimeDependentModel)
