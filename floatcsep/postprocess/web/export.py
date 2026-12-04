@@ -303,6 +303,8 @@ def export_results(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict
                 except Exception as exc:
                     log.warning(f"Could not read result {path}: {exc}")
                     continue
+                if rec.get("status") == "not_applicable":
+                    continue
                 t = tid[tname]
                 entry = {"window": wid.get(wkey, wkey), "test": t["id"], "model": mid[mname]}
                 entry.update(_summary(rec, t.get("type")))

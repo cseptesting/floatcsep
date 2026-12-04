@@ -45,7 +45,14 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
                 "comparative",
             ]:
                 for time_str in time_windows:
-                    results = test.read_results(time_str, models)
+                    pairs = [
+                        (r, m)
+                        for r, m in zip(test.read_results(time_str, models), models)
+                        if r.status != "not_applicable"
+                    ]
+                    if not pairs:
+                        continue
+                    results = [r for r, _ in pairs]
 
                     if mode == "aggregate":
                         fig_path = registry.get_figure_key(time_str, test.name)
@@ -58,7 +65,7 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
 
                     elif mode == "per_model":
 
-                        for result, model in zip(results, models):
+                        for result, model in pairs:
                             fig_key = f"{test.name}_{model.name}"
                             fig_path = registry.get_figure_key(time_str, fig_key)
                             ax = func(result, plot_args=fargs, **(fkwargs or {}), show=False)
@@ -75,7 +82,13 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
                 "batch",
             ]:
                 time_key = time_windows[-1]
-                results = test.read_results(time_key, models)
+                results = [
+                    r
+                    for r in test.read_results(time_key, models)
+                    if r.status != "not_applicable"
+                ]
+                if not results:
+                    continue
                 fig_path = registry.get_figure_key(time_key, test.name)
                 ax = func(results, plot_args=fargs, **(fkwargs or {}))
                 if "code" in (fargs or {}):

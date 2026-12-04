@@ -1,5 +1,7 @@
+import copy
 import datetime
 import json
+import os
 import logging
 from abc import ABC, abstractmethod
 from os.path import isfile, exists
@@ -24,6 +26,7 @@ from floatcsep.utils.file_io import (
     CatalogSerializer,
     CatalogParser,
 )
+from floatcsep.space import TestingSpace
 from floatcsep.utils.helpers import str2timewindow, parse_csep_func
 from floatcsep.utils.helpers import timewindow2str
 
@@ -93,6 +96,7 @@ class CatalogRepository:
         time_config: dict,
         region_config: dict,
         input_config: dict = None,
+        space: "TestingSpace" = None,
     ):
         """
         Sets the catalog to be used for the experiment.
@@ -104,7 +108,12 @@ class CatalogRepository:
             input_config: Input data configuration (see
                 :func:`~floatcsep.utils.helpers.read_input_cfg`). Its ``catalog`` block
                 sets how the models' input catalogs are filtered.
+            space: Testing space, to which the test catalogs are filtered. Built from
+                ``region_config`` if not given.
         """
+        if space is None and region_config.get("magnitudes") is not None:
+            space = TestingSpace.from_config(region_config)
+        self.space = space
         self.time_config = time_config
         self.region_config = region_config
         self.input_config = input_config or {}
@@ -283,21 +292,9 @@ class CatalogRepository:
             f"{self.registry.rel(test_cat_name)}"
         )
         start, end = str2timewindow(tstring)
-        filters = [
-            f"origin_time < {datetime_to_utc_epoch(end)}",
-            f"origin_time >= {datetime_to_utc_epoch(start)}",
-            f"magnitude >= {self.mag_min}",
-            f"magnitude < {self.mag_max}",
-        ]
-        depth_min = self.region_config.get("depth_min", None)
-        depth_max = self.region_config.get("depth_max", None)
-        if depth_min is not None:
-            filters.append(f"depth >= {depth_min}")
-        if depth_max is not None:
-            filters.append(f"depth < {depth_max}")
-        sub_cat = self.catalog.filter(filters, in_place=False)
-        if self.region and sub_cat.get_number_of_events() > 0:
-            sub_cat.filter_spatial(region=self.region, in_place=True)
+        sub_cat = self.catalog.filter(self.space.filters(start, end), in_place=False)
+        if self.space.region and sub_cat.get_number_of_events() > 0:
+            sub_cat.filter_spatial(region=self.space.region, in_place=True)
 
         if isfile(test_cat_name):
             old = getattr(CatalogParser, fmt)(test_cat_name)
@@ -654,9 +651,17 @@ class ResultsRepository:
                     return int(obj)
                 if isinstance(obj, numpy.floating):
                     return float(obj)
+                if isinstance(obj, numpy.bool_):
+                    return bool(obj)
                 if isinstance(obj, numpy.ndarray):
                     return obj.tolist()
                 return json.JSONEncoder.default(self, obj)
 
-        with open(path, "w") as _file:
+        dist = result.test_distribution
+        if dist is None or isinstance(dist, str):
+            result = copy.copy(result)
+            result.test_distribution = []
+        tmp = f"{path}.tmp"
+        with open(tmp, "w") as _file:
             json.dump(result.to_dict(), _file, indent=4, cls=NumpyEncoder)
+        os.replace(tmp, path)

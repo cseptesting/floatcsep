@@ -2,6 +2,7 @@
 import copy
 import functools
 import hashlib
+import importlib
 import logging
 import os
 import re
@@ -23,6 +24,8 @@ from matplotlib.lines import Line2D
 
 # pyCSEP libraries
 import csep.core
+import csep.core.binomial_evaluations
+import csep.core.brier_evaluations
 import csep.utils
 from csep.core.catalogs import CSEPCatalog
 from csep.core.exceptions import CSEPCatalogException
@@ -73,9 +76,13 @@ def parse_csep_func(func):
         return func
     elif func is None:
         return func
+    elif ":" in func:
+        module, name = func.split(":", 1)
+        return recgetattr(importlib.import_module(module), name)
     else:
         _target_modules = [
             csep,
+            csep.core,
             csep.utils,
             csep.plots,
             csep.core.regions,
@@ -292,7 +299,16 @@ def read_region_cfg(region_config, **kwargs):
         A dictionary containing the region attributes of the experiment
     """
     region_config = copy.deepcopy(region_config)
-    _attrs = ["region", "mag_min", "mag_max", "mag_bin", "magnitudes", "depth_min", "depth_max"]
+    _attrs = [
+        "region",
+        "mag_min",
+        "mag_max",
+        "mag_bin",
+        "magnitudes",
+        "last_bin",
+        "depth_min",
+        "depth_max",
+    ]
     if region_config is None:
         region_config = {}
     region_config.update({i: j for i, j in kwargs.items() if i in _attrs})
@@ -306,6 +322,10 @@ def read_region_cfg(region_config, **kwargs):
         magmax = region_config["mag_max"]
         magbin = region_config["mag_bin"]
         magnitudes = cleaner_range(magmin, magmax, magbin)
+    else:
+        magnitudes = numpy.asarray(magnitudes, dtype=float)
+        region_config.setdefault("mag_min", float(magnitudes[0]))
+        region_config.setdefault("mag_max", float(magnitudes[-1]))
 
     region, region_file = parse_region(
         region_config.get("region", None), magnitudes, kwargs.get("path", "")

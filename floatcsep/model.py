@@ -14,6 +14,7 @@ from csep.core.forecasts import GriddedForecast, CatalogForecast
 from floatcsep.infrastructure.environments import EnvironmentFactory, DockerManager
 from floatcsep.infrastructure.registries import ModelRegistry
 from floatcsep.infrastructure.repositories import ForecastRepository, GriddedForecastRepository
+from floatcsep.space import conform
 from floatcsep.utils.accessors import from_zenodo, from_git
 from floatcsep.utils.helpers import (
     timewindow2str,
@@ -85,7 +86,16 @@ class Model(ABC):
         """Retrieves the model from a web repository"""
         pass
 
-    def as_dict(self, excluded=("name", "repository", "workdir", "environment")):
+    def conform(self, forecast, tstring: Union[str, list]):
+        """Fits a forecast (or list of) to the experiment's testing space, if one is set."""
+        space = self.__dict__.get("space")
+        if space is None:
+            return forecast
+        if isinstance(tstring, str):
+            return conform(forecast, space, tstring)
+        return [conform(f, space, t) for f, t in zip(forecast, tstring)]
+
+    def as_dict(self, excluded=("name", "repository", "workdir", "environment", "space")):
         """
         Returns:
             Dictionary with relevant attributes. Model can be re-instantiated from this dict
@@ -230,11 +240,14 @@ class TimeIndependentModel(Model):
     def get_forecast(
         self, tstring: Union[str, list] = None, region=None
     ) -> Union[GriddedForecast, List[GriddedForecast]]:
-        """Wrapper that just returns a forecast when requested."""
-
-        return self.repository.load_forecast(
+        """
+        Returns the forecast of a time window (or a list of windows), fitted to the
+        experiment's testing space (see :func:`~floatcsep.space.conform`).
+        """
+        fc = self.repository.load_forecast(
             tstring, name=self.name, region=region, forecast_unit=self.forecast_unit
         )
+        return self.conform(fc, tstring)
 
     def fingerprint(self) -> dict:
         """Configuration that defines the model's forecasts, hashed by the run ledger."""
@@ -415,16 +428,18 @@ class TimeDependentModel(Model):
             ``catalog_id`` in the file, which misses trailing empty catalogs.
         """
         if isinstance(self.repository, GriddedForecastRepository):
-            return self.repository.load_forecast(
+            fc = self.repository.load_forecast(
                 tstring,
                 name=self.name,
                 region=region,
                 forecast_unit=self.__dict__.get("forecast_unit"),
             )
-        n_sims = self.func_kwargs.get("n_sims") or self.__dict__.get("n_sims")
-        return self.repository.load_forecast(
-            tstring, name=self.name, region=region, n_sims=n_sims
-        )
+        else:
+            n_sims = self.func_kwargs.get("n_sims") or self.__dict__.get("n_sims")
+            fc = self.repository.load_forecast(
+                tstring, name=self.name, region=region, n_sims=n_sims
+            )
+        return self.conform(fc, tstring)
 
     def create_forecast(self, tstring: str, **kwargs) -> None:
         """

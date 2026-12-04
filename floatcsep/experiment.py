@@ -16,6 +16,7 @@ import scipy
 from floatcsep.evaluation import Evaluation
 from floatcsep.infrastructure.logger import add_fhandler
 from floatcsep.model import Model, TimeDependentModel
+from floatcsep.space import TestingSpace
 from floatcsep.infrastructure.registries import ExperimentRegistry
 from floatcsep.infrastructure.repositories import ResultsRepository, CatalogRepository
 from floatcsep.utils.helpers import (
@@ -175,6 +176,7 @@ class Experiment:
         self.time_config = read_time_cfg(time_config, **kwargs)
         self.region_config = read_region_cfg(region_config, **kwargs)
         self.input_config = read_input_cfg(input_config, self.region_config, **kwargs)
+        self.space = TestingSpace.from_config(self.region_config)
         self.model_config = models if isinstance(models, str) else None
         self.test_config = tests if isinstance(tests, str) else None
 
@@ -218,7 +220,7 @@ class Experiment:
         self.postprocess = postprocess if postprocess else {}
         self.default_test_kwargs = default_test_kwargs
         self.catalog_repo.set_main_catalog(
-            catalog, self.time_config, self.region_config, self.input_config
+            catalog, self.time_config, self.region_config, self.input_config, self.space
         )
 
         self.models = self.set_models(
@@ -335,6 +337,8 @@ class Experiment:
                 f' {"is" * one + "are" * (not one)} repeated'
             )
         log.info(f"\tModels: {[i.name for i in models]}")
+        for m in models:
+            m.space = self.space
         if order:
             models = [models[i] for i in order]
 

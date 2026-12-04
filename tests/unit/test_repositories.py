@@ -8,8 +8,10 @@ from unittest.mock import MagicMock, patch, PropertyMock, mock_open
 import numpy
 from csep.core.catalogs import CSEPCatalog
 from csep.core.forecasts import GriddedForecast
+from csep.models import EvaluationResult
 from csep.utils.time_utils import datetime_to_utc_epoch
 
+from floatcsep.space import TestingSpace
 from floatcsep.utils.helpers import read_time_cfg, read_region_cfg, read_input_cfg
 
 from floatcsep.utils.file_io import GriddedForecastParsers
@@ -252,13 +254,19 @@ class TestResultsRepository(unittest.TestCase):
         results = self.results_repo.load_results("test", "window", ["model1", "model2"])
         self.assertEqual(results, ["mocked_result", "mocked_result"])
 
-    @patch("json.dump")
-    @patch("builtins.open", new_callable=unittest.mock.mock_open)
-    def test_write_result(self, mock_open, mock_json_dump):
-        mock_result = MagicMock()
-        self.results_repo.write_result(mock_result, "test", "model", "window")
-        mock_open.assert_called_once()
-        mock_json_dump.assert_called_once()
+    def test_write_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "result.json")
+            self.results_repo.registry.get_result_key.return_value = path
+            result = EvaluationResult(
+                name="t", test_distribution="normal", observed_statistic=numpy.bool_(True)
+            )
+            self.results_repo.write_result(result, "test", "model", "window")
+            with open(path) as f:
+                written = json.load(f)
+            self.assertEqual(written["test_distribution"], [])
+            self.assertIs(written["observed_statistic"], True)
+            self.assertFalse(os.path.exists(path + ".tmp"))
 
 
 class TestCatalogRepository(unittest.TestCase):
@@ -351,6 +359,7 @@ class TestCatalogFiltering(unittest.TestCase):
         repo = CatalogRepository(self.registry)
         repo.time_config = self.time_config
         repo.region_config = self.region_config
+        repo.space = TestingSpace.from_config(self.region_config)
         repo.input_config = read_input_cfg(input_config, self.region_config)
         repo._catalog = self.catalog
         return repo
