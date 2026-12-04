@@ -145,7 +145,9 @@ def collect(dst, models):
         return out
     windows = sorted(p for p in res.iterdir() if p.is_dir() and p.name[:1].isdigit())
     for w in windows:
-        out["evaluations"] += sorted((w / "evaluations").glob("*.json"))
+        out["evaluations"] += sorted(
+            f for f in (w / "evaluations").glob("*.json") if not f.name.startswith(".")
+        )
     figs = sorted((windows[-1] / "figures").glob("*.png")) if windows else []
     out["figures"] = [f for f in figs if not f.name.startswith("forecast_")]
     out["catalogs"] = sorted(res.glob("catalog.*"))
