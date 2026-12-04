@@ -484,6 +484,9 @@ class Experiment:
         """
 
         run = functools.partial(execute, self)
+        threads = self.run_mode == "parallel" and self.__dict__.get("executor") != "processes"
+        for m in self.models:
+            m.reuse_forecast = not threads
         if self.run_mode == "parallel":
             cpu_count = os.cpu_count() or 4
             workers = getattr(self, "concurrent_tasks", None) or min(cpu_count, 32)
@@ -770,32 +773,33 @@ def plan_tasks(
                 deps,
             )
 
-    for t in tests:
+    def add(t, m, w, deps):
+        key = ("evaluation", m.name, w, t.name)
+        spec, kw = t.fingerprint(), {}
         base = t.func_kwargs.get("seed", seed) if t.takes_seed else None
+        if base is not None:
+            kw["seed"] = spec["seed"] = task_seed(base, key)
+        outputs = [registry.get_result_key(w, t.name, m.name)]
+        graph.add(Task(*key, kwargs=kw, spec=spec, outputs=outputs), deps)
 
-        def add(m, w, deps):
-            key = ("evaluation", m.name, w, t.name)
-            spec, kw = t.fingerprint(), {}
-            if base is not None:
-                kw["seed"] = spec["seed"] = task_seed(base, key)
-            outputs = [registry.get_result_key(w, t.name, m.name)]
-            graph.add(Task(*key, kwargs=kw, spec=spec, outputs=outputs), deps)
-
-        ref = t.ref_model
-        if t.type in ("consistency", "comparative"):
-            for w in windows:
-                for m in models:
-                    add(m, w, [fc(m.name, w)] + ([fc(ref, w)] if ref else []) + [cat(w)])
-        elif t.type in ("sequential", "sequential_comparative"):
+    # one window and model at a time, so its forecast is read once for all its tests
+    for w in windows:
+        for m in models:
+            for t in tests:
+                if t.type in ("consistency", "comparative"):
+                    ref = [fc(t.ref_model, w)] if t.ref_model else []
+                    add(t, m, w, [fc(m.name, w)] + ref + [cat(w)])
+    for t in tests:
+        if t.type in ("sequential", "sequential_comparative"):
             for m in models:
                 deps = [fc(m.name, w) for w in windows]
                 if t.type == "sequential_comparative":
-                    deps += [fc(ref, w) for w in windows]
-                add(m, windows[-1], deps + [cat(w) for w in windows])
+                    deps += [fc(t.ref_model, w) for w in windows]
+                add(t, m, windows[-1], deps + [cat(w) for w in windows])
         elif t.type == "batch":
             w = windows[-1]
             for m in models:
-                add(m, w, [fc(i.name, w) for i in models] + [cat(w)])
+                add(t, m, w, [fc(i.name, w) for i in models] + [cat(w)])
     return graph
 
 
@@ -838,6 +842,8 @@ def init_worker(kwargs: dict) -> None:
     exp = Experiment(**kwargs)
     exp.stage_models(build=False)
     exp.set_tree()
+    for m in exp.models:
+        m.reuse_forecast = True
     _worker["exp"] = exp
 
 

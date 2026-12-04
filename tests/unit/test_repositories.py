@@ -135,22 +135,28 @@ class TestGriddedForecastRepository(unittest.TestCase):
             self.assertEqual(mock_method.call_count, 2)
 
     @patch.object(GriddedForecastParsers, "hdf5")
-    def test_get_or_load_forecast(self, mock_parser):
-        mock_parser.return_value = ("rates", "region", "mags")
-        repo = GriddedForecastRepository(self.registry, lazy_load=False)
-        with patch.object(
-            repo, "_load_single_forecast", return_value="forecatta"
-        ) as mock_method:
-            # Test when forecast is not in memory
-            forecast = repo._get_or_load_forecast("2023-01-01_2023-01-02", "test_name", 1)
-            self.assertEqual(forecast, "forecatta")
-            mock_method.assert_called_once_with("2023-01-01_2023-01-02", 1, "test_name")
-            self.assertIn("2023-01-01_2023-01-02", repo.forecasts)
+    def test_parse_cache(self, mock_parser):
+        mock_parser.side_effect = lambda path: (path, "region", "mags")
+        repo = GriddedForecastRepository(self.registry, cache_size=2)
+        self.registry.fmt = "hdf5"
+        repo._parse("a")
+        repo._parse("a")
+        self.assertEqual(mock_parser.call_count, 1)
+        repo._parse("b")
+        repo._parse("c")
+        self.assertEqual(list(repo.forecasts), ["b", "c"])
+        repo._parse("a")
+        self.assertEqual(mock_parser.call_count, 4)
 
-            # Test when forecast is in memory
-            forecast = repo._get_or_load_forecast("2023-01-01_2023-01-02", "test_name", 1)
-            self.assertEqual(forecast, "forecatta")
-            mock_method.assert_called_once()  # Should not be called again
+    @patch.object(GriddedForecastParsers, "hdf5")
+    def test_lazy_load_no_cache(self, mock_parser):
+        mock_parser.return_value = ("rates", "region", "mags")
+        self.registry.fmt = "hdf5"
+        repo = GriddedForecastRepository(self.registry, lazy_load=True)
+        repo._parse("a")
+        repo._parse("a")
+        self.assertEqual(mock_parser.call_count, 2)
+        self.assertEqual(len(repo.forecasts), 0)
 
     @patch.object(GriddedForecast, "__init__", return_value=None)
     @patch.object(GriddedForecast, "event_count", new_callable=PropertyMock)
@@ -191,25 +197,6 @@ class TestGriddedForecastRepository(unittest.TestCase):
         mock_scale.assert_not_called()
         repo._load_single_forecast("2023-01-01_2023-01-02", 1, "axe")
         mock_scale.assert_called_once()
-
-    @patch.object(GriddedForecastParsers, "hdf5")
-    def test_lazy_load_behavior(self, mock_parser):
-        mock_parser.return_value = ("rates", "region", "mags")
-        # Test lazy_load behavior
-        repo = GriddedForecastRepository(self.registry, lazy_load=False)
-        with patch.object(
-            repo, "_load_single_forecast", return_value="forecatto"
-        ) as mock_method:
-            # Load forecast and check if it is stored
-            forecast = repo.load_forecast("2023-01-01_2023-01-02")
-            self.assertEqual(forecast, "forecatto")
-            self.assertIn("2023-01-01_2023-01-02", repo.forecasts)
-
-            # Change to lazy_load=True and check if forecast is not stored
-            repo.lazy_load = True
-            forecast = repo.load_forecast("2023-01-02_2023-01-03")
-            self.assertEqual(forecast, "forecatto")
-            self.assertNotIn("2023-01-02_2023-01-03", repo.forecasts)
 
     @patch("floatcsep.infrastructure.registries.ModelFileRegistry")
     def test_equal(self, MockModelFileRegistry):

@@ -91,6 +91,7 @@ MODEL = {
     "doi",
     "flavours",
     "lazy_load",
+    "cache_size",
     "store_db",
     "model_path",
     "workdir",

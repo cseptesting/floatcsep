@@ -3,6 +3,8 @@ import datetime
 import json
 import os
 import logging
+import threading
+from collections import OrderedDict
 from abc import ABC, abstractmethod
 from os.path import isfile, exists
 from typing import Sequence, Union, List, TYPE_CHECKING, Callable
@@ -484,8 +486,9 @@ class CatalogForecastRepository(ForecastRepository):
 class GriddedForecastRepository(ForecastRepository):
     """
     The class is responsible to access (or store in memory) the gridded-based forecasts of a
-    model. A keyword `lazy_load` can be set to False so the catalogs are stored in memory and
-    avoid parsing files repeatedly (Skip for large files).
+    model. The parsed files are kept in a bounded cache (least recently used out), so a
+    time-independent forecast is parsed once for all windows, and memory stays bounded for
+    long time-dependent runs. ``lazy_load: True`` turns the cache off.
 
     """
 
@@ -495,11 +498,13 @@ class GriddedForecastRepository(ForecastRepository):
         Args:
             registry (ModelRegistry): The registry containing the keys/path to the forecasts
              given their time-windows.
-            **kwargs:
+            **kwargs: ``lazy_load`` (bool) and ``cache_size`` (int, parsed files kept, 8).
         """
         self.registry = registry
         self.lazy_load = kwargs.get("lazy_load", False)
-        self.forecasts = {}
+        self.cache_size = 0 if self.lazy_load else int(kwargs.get("cache_size", 8))
+        self.forecasts = OrderedDict()
+        self.lock = threading.Lock()
 
     def load_forecast(
         self, tstring: Union[str, list] = None, name="", region=None, forecast_unit=1
@@ -526,15 +531,22 @@ class GriddedForecastRepository(ForecastRepository):
         self, tstring: str, name: str, forecast_unit: float
     ) -> GriddedForecast:
         """Helper method to get or load a single forecast."""
-        if tstring in self.forecasts:
-            log.debug(f"Using {name} forecast for {tstring} from memory")
-            return self.forecasts[tstring]
-        else:
-            log.debug(f"Loading {name} forecast for {tstring}")
-            forecast = self._load_single_forecast(tstring, forecast_unit, name)
-            if not self.lazy_load:
-                self.forecasts[tstring] = forecast
-            return forecast
+        log.debug(f"Loading {name} forecast for {tstring}")
+        return self._load_single_forecast(tstring, forecast_unit, name)
+
+    def _parse(self, path: str) -> tuple:
+        with self.lock:
+            if path in self.forecasts:
+                self.forecasts.move_to_end(path)
+                return self.forecasts[path]
+        fmt = self.registry.fmt
+        parsed = getattr(GriddedForecastParsers, fmt[1:] if fmt.startswith(".") else fmt)(path)
+        if self.cache_size:
+            with self.lock:
+                self.forecasts[path] = parsed
+                while len(self.forecasts) > self.cache_size:
+                    self.forecasts.popitem(last=False)
+        return parsed
 
     def _load_single_forecast(self, tstring: str, fc_unit: float = 1, name_=""):
 
@@ -544,10 +556,7 @@ class GriddedForecastRepository(ForecastRepository):
         tstring_ = timewindow2str([start_date, end_date])
 
         f_path = self.registry.get_forecast_key(tstring_)
-        fmt = self.registry.fmt
-        f_parser = getattr(GriddedForecastParsers, fmt[1:] if fmt.startswith(".") else fmt)
-
-        rates, region, mags = f_parser(f_path)
+        rates, region, mags = self._parse(f_path)
 
         forecast_ = GriddedForecast(
             name=f"{name_}",

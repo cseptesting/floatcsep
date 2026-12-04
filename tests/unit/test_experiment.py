@@ -335,6 +335,22 @@ class TestExperiment(TestCase):
         self.assertEqual(g.ntasks, 2 + 4 + 4 + 4 + 2 + 2 + 2)
         self.assertNotIn("seed", g.tasks[("evaluation", "a", "w2", "N")].kwargs)
 
+    def test_plan_tasks_groups_tests_by_window_and_model(self):
+        models = []
+        for name in ("a", "b"):
+            m = MagicMock(spec=TimeDependentModel)
+            m.name, m.registry, m.func_kwargs = name, MagicMock(), {}
+            models.append(m)
+        tests = []
+        for name in ("N", "S"):
+            t = MagicMock(spec=Evaluation)
+            t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = name, "consistency", None, False, {}
+            t.fingerprint.return_value = {}
+            tests.append(t)
+        g = plan_tasks(["w1", "w2"], models, tests, MagicMock())
+        evals = [k[1:] for k in g.tasks if k[0] == "evaluation"]
+        self.assertEqual(evals[:4], [("a", "w1", "N"), ("a", "w1", "S"), ("b", "w1", "N"), ("b", "w1", "S")])
+
     def test_plan_tasks_seeds(self):
         m = MagicMock(spec=TimeDependentModel)
         m.name, m.registry, m.func, m.func_kwargs = "a", MagicMock(), "run", {"seed": True}

@@ -108,10 +108,12 @@ def conform(
         window: Time window string of the forecast.
 
     Returns:
-        The forecast, or a trimmed copy of a gridded forecast.
+        The gridded forecast or a trimmed copy of it, or a filtered copy of the catalog forecast
+        (the one given is not changed).
     """
     start, end = str2timewindow(window)
     if isinstance(forecast, CatalogForecast):
+        forecast = copy.copy(forecast)
         forecast.filters = space.filters(start, end)
         forecast.apply_filters = True
         if space.region is not None:

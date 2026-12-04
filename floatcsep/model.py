@@ -95,7 +95,10 @@ class Model(ABC):
             return conform(forecast, space, tstring)
         return [conform(f, space, t) for f, t in zip(forecast, tstring)]
 
-    def as_dict(self, excluded=("name", "repository", "workdir", "environment", "space")):
+    def as_dict(
+        self,
+        excluded=("name", "repository", "workdir", "environment", "space", "reuse_forecast"),
+    ):
         """
         Returns:
             Dictionary with relevant attributes. Model can be re-instantiated from this dict
@@ -436,7 +439,16 @@ class TimeDependentModel(Model):
             For catalog-based forecasts, the number of synthetic catalogs is taken from
             ``func_kwargs['n_sims']`` (or a model-level ``n_sims``). Without it, pyCSEP infers it from the largest
             ``catalog_id`` in the file, which misses trailing empty catalogs.
+
+            With ``reuse_forecast`` set (by the experiment, when tasks of one model do not run
+            at the same time in a process), the last catalog forecast read is kept, so the tests
+            of one window read and bin the file once.
         """
+        reuse = self.__dict__.get("reuse_forecast") and isinstance(tstring, str)
+        if reuse and self.__dict__.get("_last", (None,))[0] == tstring:
+            fc = self._last[1]
+            fc._event_counts = []  # pyCSEP <= 0.8.1 adds the counts of every pass
+            return fc
         if isinstance(self.repository, GriddedForecastRepository):
             fc = self.repository.load_forecast(
                 tstring,
@@ -449,7 +461,10 @@ class TimeDependentModel(Model):
             fc = self.repository.load_forecast(
                 tstring, name=self.name, region=region, n_sims=n_sims
             )
-        return self.conform(fc, tstring)
+        fc = self.conform(fc, tstring)
+        if reuse and not isinstance(self.repository, GriddedForecastRepository):
+            self._last = (tstring, fc)
+        return fc
 
     def create_forecast(self, tstring: str, **kwargs) -> Optional[dict]:
         """

@@ -228,6 +228,17 @@ class TestTimeDependentModel(TestModel):
                 if ext == "yml":
                     self.assertEqual(data["nested"], {"x": 2, "y": 0})
 
+    def test_reuse_catalog_forecast(self):
+        fc = MagicMock()
+        self.mock_repository_instance.load_forecast.return_value = fc
+        self.model.reuse_forecast = True
+        self.assertIs(self.model.get_forecast("w1"), fc)
+        fc._event_counts = [1, 1]
+        self.assertIs(self.model.get_forecast("w1"), fc)
+        self.assertEqual(fc._event_counts, [])
+        self.model.get_forecast("w2")
+        self.assertEqual(self.mock_repository_instance.load_forecast.call_count, 2)
+
     def test_stage_without_build(self):
         self.model.force_stage = True
         self.model.stage(["w"], build=False)

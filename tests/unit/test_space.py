@@ -101,13 +101,15 @@ class TestConform(unittest.TestCase):
             conform(gridded([5.0, 5.1, 5.2], n=3), space(), W)
 
     def test_catalog_forecast_filters(self):
-        fc = MagicMock(spec=CatalogForecast)
+        fc = CatalogForecast.__new__(CatalogForecast)
+        fc.filters, fc.apply_filters, fc.filter_spatial, fc.region = [], False, False, None
         s = space()
         out = conform(fc, s, W)
+        self.assertIsNot(out, fc)
+        self.assertEqual((fc.filters, fc.apply_filters), ([], False))
         self.assertTrue(out.apply_filters and out.filter_spatial)
         self.assertIs(out.region, s.region)
         self.assertEqual(out.filters, s.filters(datetime(2020, 1, 1), datetime(2021, 1, 1)))
-
 
 if __name__ == "__main__":
     unittest.main()
