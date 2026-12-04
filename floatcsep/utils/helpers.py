@@ -157,28 +157,33 @@ def dir_hash(root: Union[str, Path], skip: Sequence[str] = ("input", "forecasts"
     return md5.hexdigest()
 
 
-def source_version(path: Union[str, Path]) -> str:
+def source_version(path: Union[str, Path], skip: Sequence[str] = ("input", "forecasts")) -> str:
     """
-    Version of a model source folder. For the root of a git repository, the commit plus a hash
-    of the uncommitted changes to tracked files (``git:{commit}:{diff hash}``), so files the
-    model writes at run time do not count. Otherwise the :func:`dir_hash` of the folder
-    (``md5:{hash}``).
+    Version of a model source folder. Inside a git repository (the model's own or a parent
+    one), the hash of the files git lists as source in the folder: tracked files plus new
+    files that are not ignored, with their contents. So commits of a parent repository and
+    files the model writes and ignores (forecasts, caches) do not count, while uncommitted
+    edits do. The top-level ``input`` and ``forecasts`` folders, written by floatCSEP at run
+    time, are always left out. Outside git, the :func:`dir_hash` of the folder.
     """
     path = Path(path)
-
-    def git(*args):
-        return subprocess.run(
-            ["git", "-C", str(path), *args], capture_output=True, check=True
-        ).stdout
-
     try:
-        if Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve() == path.resolve():
-            head = git("rev-parse", "HEAD").decode().strip()
-            diff = hashlib.md5(git("diff", "HEAD")).hexdigest()[:12]
-            return f"git:{head}:{diff}"
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        pass
-    return f"md5:{dir_hash(path)}"
+        out = subprocess.run(
+            ["git", "-C", str(path), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard", "--", "."],
+            capture_output=True,
+            check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError):
+        return f"md5:{dir_hash(path, skip)}"
+    md5 = hashlib.md5()
+    files = [f for f in out.decode().split("\0") if f and f.split("/")[0] not in skip]
+    for rel in sorted(files):
+        f = path / rel
+        if f.is_file():
+            md5.update(rel.encode())
+            md5.update(f.read_bytes())
+    return f"git:{md5.hexdigest()}"
 
 
 def parse_timedelta_string(window, exp_class="ti"):

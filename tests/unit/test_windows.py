@@ -40,3 +40,30 @@ class TestSmallHelpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSourceVersion(unittest.TestCase):
+
+    def test_git_listed_files(self):
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        from floatcsep.utils.helpers import source_version
+
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            model = Path(tmp, "model")
+            model.mkdir()
+            Path(model, "run.py").write_text("print(1)")
+            Path(tmp, ".gitignore").write_text("store/\n")
+            v0 = source_version(model)
+            self.assertTrue(v0.startswith("git:"))
+            Path(model, "forecasts").mkdir()
+            Path(model, "forecasts", "f.csv").write_text("x")
+            Path(model, "store").mkdir()
+            Path(model, "store", "cache").write_text("x")
+            Path(tmp, "other.py").write_text("x")
+            self.assertEqual(source_version(model), v0)
+            Path(model, "run.py").write_text("print(2)")
+            self.assertNotEqual(source_version(model), v0)
