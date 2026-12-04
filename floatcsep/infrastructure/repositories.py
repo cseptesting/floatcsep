@@ -458,9 +458,12 @@ class CatalogForecastRepository(ForecastRepository):
     model. The flag `lazy_load` can be set to False so the catalogs are stored in memory and
     reduce the time required to parse files.
 
+    The synthetic catalogs are never kept in memory (``store=False``): each pass over them
+    reads the file again, and only the binned rates computed by the tests are kept.
+
     A model's ``reader: module:function`` replaces the parser of the file format. It is
     called as ``reader(path, name, start_time, end_time, n_cat, region, apply_filters,
-    filter_spatial)`` and returns a :class:`csep.core.forecasts.CatalogForecast`.
+    filter_spatial, store)`` and returns a :class:`csep.core.forecasts.CatalogForecast`.
 
     """
 
@@ -522,6 +525,7 @@ class CatalogForecastRepository(ForecastRepository):
             region=region,
             apply_filters=True,
             filter_spatial=True,
+            store=False,
         )
         return forecast_
 
