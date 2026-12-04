@@ -223,23 +223,6 @@ def ledger_path(config: str) -> tuple:
     return root, root / cfg.get("run_dir", "results") / "ledger.db"
 
 
-def ledger(config: str, target: str = None, **_) -> None:
-    """
-    Ledger maintenance. ``floatcsep ledger rebuild <config>`` fills the run ledger from the run
-    records (``*.run.json``) found next to the outputs under the experiment folder, e.g. after
-    copying in the outputs of runs made on other hosts.
-
-    Args:
-        config (str): The action (``rebuild``).
-        target (str): Path to the experiment configuration file.
-    """
-    if config != "rebuild" or not target:
-        raise ValueError("Usage: floatcsep ledger rebuild <config>")
-    root, path = ledger_path(target)
-    n = Ledger(path, root).rebuild([root])
-    log.info(f"Ledger {path}: {n} run records read")
-
-
 def status(config: str, **_) -> None:
     """
     Prints the state of an experiment run from its ledger (``<run_dir>/ledger.db``): the
@@ -345,12 +328,10 @@ def floatcsep() -> None:
             "serve",
             "reproduce",
             "status",
-            "ledger",
         ],
         help="Run a calculation",
     )
     parser.add_argument("config", type=str, help="Experiment Configuration file")
-    parser.add_argument("target", type=str, nargs="?", help="Config file of `ledger rebuild`")
     parser.add_argument(
         "-l", "--logging", action="store_true", default=False, help="Don't log experiment"
     )

@@ -60,6 +60,13 @@ class TestTimeIndependentModel(TestModel):
         self.assertEqual(Path(fname), model.registry.path)
         self.assertEqual(1, model.forecast_unit)
 
+    def test_fingerprint_is_config_entry(self):
+        fname = os.path.join(self._dir, "model.csv")
+        entry = {"model_path": fname, "workdir": "/somewhere", "resources": {"cpus": 2},
+                 "forecast_unit": 5}
+        model = TimeIndependentModel.from_dict({"mock": entry})
+        self.assertEqual(model.fingerprint(), {"config": {"model_path": fname, "forecast_unit": 5}})
+
     @patch("os.makedirs")
     @patch("floatcsep.model.TimeIndependentModel.get_source")
     @patch("floatcsep.infrastructure.registries.ModelFileRegistry.build_tree")

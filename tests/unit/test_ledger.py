@@ -123,20 +123,6 @@ class TestLedger(unittest.TestCase):
         ledger.mark(("evaluation", "m", "w", "N"), "pending")
         self.assertEqual(ledger.get(("evaluation", "m", "w", "N"))["status"], "done")
 
-    def test_run_records_and_rebuild(self):
-        self.graph().run()
-        rec = Path(self.root, ".fc.run.json")
-        self.assertTrue(rec.exists())
-        self.assertFalse(Path(self.root, ".cat.run.json").exists())
-        self.assertTrue(Path(self.root, ".res.run.json").exists())
-        Path(self.root, "ledger.db").unlink()
-        ledger = Ledger(self.root / "ledger.db", self.root)
-        self.assertEqual(ledger.rebuild([self.root]), 2)
-        self.assertEqual(ledger.get(("forecast", "m", "w", None))["status"], "done")
-        self.calls.clear()
-        self.graph(ledger=ledger).run()
-        self.assertEqual(self.calls, ["cat"])
-
 
 if __name__ == "__main__":
     unittest.main()

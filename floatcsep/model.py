@@ -21,7 +21,6 @@ from floatcsep.utils.helpers import (
     str2timewindow,
     parse_nested_dicts,
     source_version,
-    dir_hash,
 )
 
 log = logging.getLogger("floatLogger")
@@ -87,6 +86,12 @@ class Model(ABC):
         """Retrieves the model from a web repository"""
         pass
 
+    @property
+    def config(self) -> dict:
+        """The model's entry in the models configuration, without machine-specific paths."""
+        cfg = self.__dict__.get("_config") or {}
+        return {k: v for k, v in cfg.items() if k not in ("workdir", "resources")}
+
     def conform(self, forecast, tstring: Union[str, list]):
         """Fits a forecast (or list of) to the experiment's testing space, if one is set."""
         space = self.__dict__.get("space")
@@ -133,11 +138,15 @@ class Model(ABC):
         """
 
         if "name" in record.keys():
-            return cls(**record)
+            model = cls(**record)
+            model._config = {k: v for k, v in record.items() if k != "name"}
+            return model
         elif len(record) != 1:
             raise IndexError("A single model has not been passed")
         name = next(iter(record))
-        return cls(name=name, **record[name], **kwargs)
+        model = cls(name=name, **record[name], **kwargs)
+        model._config = dict(record[name])
+        return model
 
     @classmethod
     def factory(cls, model_cfg: dict) -> "Model":
@@ -257,12 +266,8 @@ class TimeIndependentModel(Model):
         return self.conform(fc, tstring)
 
     def fingerprint(self) -> dict:
-        """Configuration that defines the model's forecasts, hashed by the run ledger."""
-        return {
-            "path": self.registry.rel(self.registry.path).as_posix(),
-            "unit": self.forecast_unit,
-            "reader": self.__dict__.get("reader"),
-        }
+        """The model's configuration entry, hashed by the run ledger."""
+        return {"config": self.config}
 
     def create_forecast(self, tstring: str, **kwargs) -> None:
         """
@@ -407,29 +412,14 @@ class TimeDependentModel(Model):
 
     def fingerprint(self) -> dict:
         """
-        Configuration that defines the model's forecasts, hashed by the run ledger: the run
-        command, its arguments, the args template, the source version (see
-        :func:`~floatcsep.utils.helpers.source_version`), the static data in ``data/`` (also
-        for git models, whose data may be untracked) and the built environment (image digest
-        or installed packages).
+        What defines the model's forecasts, hashed by the run ledger: its configuration entry
+        and, for a model run from source, the version of the source (see
+        :func:`~floatcsep.utils.helpers.source_version`). The forecast also depends on the
+        files it reads (its input catalog), which the ledger adds.
         """
         if not self.func:
-            return {
-                "path": self.registry.rel(self.registry.path).as_posix(),
-                "reader": self.__dict__.get("reader"),
-            }
-        tpl = self.registry.get_args_template_path()
-        data = Path(self.registry.path, "data")
-        return {
-            "func": self.func,
-            "func_kwargs": self.func_kwargs,
-            "build": self.build,
-            "args": tpl.read_text() if tpl.is_file() else None,
-            "source": source_version(self.registry.path),
-            "data": dir_hash(data, skip=()) if data.is_dir() else None,
-            "env": self.environment.lock() if hasattr(self, "environment") else None,
-            "reader": self.__dict__.get("reader"),
-        }
+            return {"config": self.config}
+        return {"config": self.config, "source": source_version(self.registry.path)}
 
     def get_forecast(
         self, tstring: Union[str, list] = None, region=None

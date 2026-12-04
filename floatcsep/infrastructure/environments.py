@@ -91,9 +91,6 @@ class EnvironmentManager(ABC):
         pass
 
     @abstractmethod
-    def lock(self) -> str:
-        """Identifier of the built environment (installed packages or image), or None."""
-        return None
 
     def env_exists(self):
         """
@@ -406,14 +403,6 @@ class CondaManager(EnvironmentManager):
                     stderr=subprocess.DEVNULL,
                 )
 
-    def lock(self) -> str:
-        """Hash of the installed packages (``conda list --explicit``), for the run ledger."""
-        try:
-            cmd = [self._conda_exe(), "list", "-n", self.env_name, "--explicit", "--md5"]
-            out = subprocess.run(cmd, capture_output=True, check=True).stdout
-            return hashlib.md5(out).hexdigest()
-        except Exception:
-            return None
 
     def env_exists(self) -> bool:
         """
@@ -528,17 +517,6 @@ class VenvManager(EnvironmentManager):
                 log.info(f"Removing superseded virtual environment: {d.name}")
                 shutil.rmtree(d, ignore_errors=True)
 
-    def lock(self) -> str:
-        """Hash of the installed packages (``pip freeze``), for the run ledger."""
-        try:
-            out = subprocess.run(
-                [os.path.join(self.env_path, "bin", "python"), "-m", "pip", "freeze"],
-                capture_output=True,
-                check=True,
-            ).stdout
-            return hashlib.md5(out).hexdigest()
-        except Exception:
-            return None
 
     def env_exists(self) -> bool:
         """
@@ -676,12 +654,6 @@ class DockerManager(EnvironmentManager):
                     raise RuntimeError(f"Docker build error: {msg}")
             log.info(f"[{self.base_name}] Successfully built '{self.image_tag}'")
 
-    def lock(self) -> str:
-        """Digest of the model image, for the run ledger."""
-        try:
-            return self.client.images.get(self.image_tag).id
-        except Exception:
-            return None
 
     def env_exists(self) -> bool:
         """
