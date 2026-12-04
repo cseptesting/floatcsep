@@ -29,14 +29,7 @@
         0.39286614569936257,
         -0.16812050409634288
     ],
-    "test_distribution": [
-        "n",
-        "o",
-        "r",
-        "m",
-        "a",
-        "l"
-    ],
+    "test_distribution": [],
     "status": "normal",
     "min_mw": 5.95,
     "type": "EvaluationResult"

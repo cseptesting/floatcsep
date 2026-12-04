@@ -5,14 +5,14 @@
     "obs_catalog_repr": "",
     "quantile": [
         1.0,
-        9.956905014668626e-31
+        3.0984764176727995e-28
     ],
     "observed_statistic": 376,
     "test_distribution": [
         "poisson",
-        644.9521980383195
+        631.0477015881936
     ],
     "status": "normal",
-    "min_mw": 2.95,
+    "min_mw": 3.0,
     "type": "EvaluationResult"
 }

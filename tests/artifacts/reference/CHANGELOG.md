@@ -27,3 +27,11 @@ Log here every diff accepted as a bug fix, then freeze the case again.
 
 - Both tutorials now use pymock v0.2.0 (`mag_compl: 3.5`), so their forecasts and evaluations
   change. Not a bug fix: new model code. Reruns reproduce the new freeze.
+
+## 2026-12-05: b, c, d, e, g, h, i, j refrozen (refactor)
+
+- Each test and model run now gets its own seed from the experiment seed and its task key, so
+  stochastic outputs change. Deterministic outputs are identical.
+- case_d: `mag_min` 5.95 / `mag_max` 8.95 to match the forecast bins; Matrix T results write
+  `test_distribution: []` instead of the letters of "normal".
+- case_j: step-python cd55885 (forecasts on the NZ CSEP grid, bins `[m, m+dm)`).

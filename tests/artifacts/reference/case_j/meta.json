@@ -1,9 +1,9 @@
 {
-  "frozen": "2026-12-03T01:10:01",
-  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "frozen": "2026-12-05T00:02:39",
+  "floatcsep_commit": "a4c006fcbef71bf71ec3772937e27899de35c7ca",
   "exit_code": 0,
   "commits": {
-    "step": "a742d6a0c141b523004902aa0c75f0bf85fdf7ae"
+    "step": "cd55885021ea2c1fb7990df04cb03ef6218d1201"
   },
   "catalog": null,
   "files": {

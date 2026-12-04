@@ -4,15 +4,15 @@
     "obs_name": null,
     "obs_catalog_repr": "",
     "quantile": [
-        1.0,
-        2.3021236753384374e-19
+        0.9999999999999999,
+        1.959507541914325e-16
     ],
     "observed_statistic": 104,
     "test_distribution": [
         "poisson",
-        224.15761553088024
+        211.33914312942056
     ],
     "status": "normal",
-    "min_mw": 2.95,
+    "min_mw": 3.0,
     "type": "EvaluationResult"
 }
