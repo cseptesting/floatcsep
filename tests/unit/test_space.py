@@ -1,8 +1,11 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock
 from datetime import datetime
 
 import numpy
+from csep.core.catalogs import CSEPCatalog
 from csep.core.forecasts import GriddedForecast, CatalogForecast
 from csep.core.regions import CartesianGrid2D
 
@@ -110,6 +113,36 @@ class TestConform(unittest.TestCase):
         self.assertTrue(out.apply_filters and out.filter_spatial)
         self.assertIs(out.region, s.region)
         self.assertEqual(out.filters, s.filters(datetime(2020, 1, 1), datetime(2021, 1, 1)))
+
+class TestPerCell(unittest.TestCase):
+
+    def space(self, tmp, mc=None, mask=None):
+        cfg = {"region": grid(), "magnitudes": [5.0, 5.1, 5.2], "mag_bin": 0.1}
+        if mc:
+            Path(tmp, "mc.txt").write_text(mc)
+            cfg["mc_map"] = str(Path(tmp, "mc.txt"))
+        if mask:
+            Path(tmp, "mask.txt").write_text(mask)
+            cfg["mask"] = str(Path(tmp, "mask.txt"))
+        return TestingSpace.from_config(cfg)
+
+    def test_gridded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.space(tmp, mc="0 1 5.1\n", mask="0 0\n")
+        out = conform(gridded([5.0, 5.1, 5.2]), s, W)
+        numpy.testing.assert_allclose(out.data, [[0, 0, 0], [0, 2, 3]])
+
+    def test_catalog(self):
+        data = numpy.array(
+            [(b"1", 0, 0.5, 0.5, 1, 5.0), (b"2", 0, 1.5, 0.5, 1, 5.05), (b"3", 0, 1.5, 0.5, 1, 5.15)],
+            dtype=[("id", "S256"), ("origin_time", "<i8"), ("latitude", "<f4"),
+                   ("longitude", "<f4"), ("depth", "<f4"), ("magnitude", "<f4")],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.space(tmp, mc="0 1 5.1\n")
+        out = s.filter_cells(CSEPCatalog(data=data))
+        self.assertEqual([int(i) for i in out.get_event_ids()], [1, 3])
+
 
 if __name__ == "__main__":
     unittest.main()

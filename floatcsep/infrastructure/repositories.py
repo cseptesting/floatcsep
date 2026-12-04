@@ -335,6 +335,7 @@ class CatalogRepository:
         sub_cat = self.catalog.filter(self.space.filters(start, end), in_place=False)
         if self.space.region and sub_cat.get_number_of_events() > 0:
             sub_cat.filter_spatial(region=self.space.region, in_place=True)
+        sub_cat = self.space.filter_cells(sub_cat)
 
         if isfile(test_cat_name):
             old = getattr(CatalogParser, fmt)(test_cat_name)

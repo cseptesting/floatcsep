@@ -24,6 +24,8 @@ REGION = {
     "depth_max",
     "depths",
     "path",
+    "mc_map",
+    "mask",
 }
 INPUT_CATALOG = {"region", "mag_min", "mag_max", "depth_min", "depth_max", "start_date", "path"}
 EXPERIMENT = {

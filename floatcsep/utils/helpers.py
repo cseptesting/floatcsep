@@ -333,6 +333,8 @@ def read_region_cfg(region_config, **kwargs):
         "last_bin",
         "depth_min",
         "depth_max",
+        "mc_map",
+        "mask",
     ]
     if region_config is None:
         region_config = {}
@@ -352,6 +354,9 @@ def read_region_cfg(region_config, **kwargs):
         region_config.setdefault("mag_min", float(magnitudes[0]))
         region_config.setdefault("mag_max", float(magnitudes[-1]))
 
+    for key in ("mc_map", "mask"):
+        if region_config.get(key):
+            region_config[key] = os.path.join(kwargs.get("path", ""), region_config[key])
     region, region_file = parse_region(
         region_config.get("region", None), magnitudes, kwargs.get("path", "")
     )

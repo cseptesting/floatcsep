@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Optional, Union, List
 
 import numpy
+from csep.core.catalogs import CSEPCatalog
 from csep.core.forecasts import GriddedForecast, CatalogForecast
 from csep.core.regions import CartesianGrid2D
 from csep.utils.time_utils import datetime_to_utc_epoch
@@ -31,6 +32,10 @@ class TestingSpace:
             the last bin holds every magnitude above ``m_max``.
         depth_min: Minimum depth, None for no lower bound.
         depth_max: Maximum depth (exclusive), None for no upper bound.
+        mc: Minimum magnitude of each cell (NaN: the testing minimum), or None. Read from
+            ``region_config.mc_map``, a text file with ``lon lat m_min`` per cell origin.
+        mask: Cells left out of the test (True), or None. Read from ``region_config.mask``, a
+            text file with the ``lon lat`` origins of the cells to leave out.
     """
 
     region: Optional[CartesianGrid2D]
@@ -39,6 +44,8 @@ class TestingSpace:
     last_bin: str = "closed"
     depth_min: Optional[float] = None
     depth_max: Optional[float] = None
+    mc: Optional[numpy.ndarray] = None
+    mask: Optional[numpy.ndarray] = None
 
     @classmethod
     def from_config(cls, cfg: dict) -> "TestingSpace":
@@ -49,14 +56,54 @@ class TestingSpace:
             raise ValueError(f"last_bin must be one of {LAST_BIN}, not '{last_bin}'")
         if last_bin == "closed" and not dm:
             raise ValueError("A closed last magnitude bin needs mag_bin for a single bin")
+        region = cfg.get("region")
+        mc = mask = None
+        if cfg.get("mc_map") or cfg.get("mask"):
+            if not isinstance(region, CartesianGrid2D):
+                raise ValueError("mc_map and mask need a gridded testing region")
+            dh = region.dh / 2
+        if cfg.get("mc_map"):
+            data = numpy.atleast_2d(numpy.loadtxt(cfg["mc_map"], dtype=float))
+            mc = numpy.full(region.num_nodes, numpy.nan)
+            mc[region.get_index_of(data[:, 0] + dh, data[:, 1] + dh)] = data[:, 2]
+        if cfg.get("mask"):
+            data = numpy.atleast_2d(numpy.loadtxt(cfg["mask"], dtype=float))
+            mask = numpy.zeros(region.num_nodes, dtype=bool)
+            mask[region.get_index_of(data[:, 0] + dh, data[:, 1] + dh)] = True
         return cls(
-            region=cfg.get("region"),
+            region=region,
             magnitudes=mags,
             dm=float(dm) if dm else None,
             last_bin=last_bin,
             depth_min=cfg.get("depth_min"),
             depth_max=cfg.get("depth_max"),
+            mc=mc,
+            mask=mask,
         )
+
+    @property
+    def per_cell(self) -> bool:
+        return self.mc is not None or self.mask is not None
+
+    def filter_cells(self, catalog: CSEPCatalog) -> CSEPCatalog:
+        """
+        Drops the events of a catalog that lie in masked cells or below the minimum magnitude
+        of their cell. Events outside the region are dropped too.
+        """
+        if not self.per_cell or catalog.get_number_of_events() == 0:
+            return catalog
+        catalog = catalog.filter_spatial(self.region, in_place=False)
+        if catalog.get_number_of_events() == 0:
+            return catalog
+        idx = self.region.get_index_of(catalog.get_longitudes(), catalog.get_latitudes())
+        keep = numpy.ones(idx.size, dtype=bool)
+        if self.mask is not None:
+            keep &= ~self.mask[idx]
+        if self.mc is not None:
+            mc = self.mc[idx]
+            keep &= numpy.isnan(mc) | (catalog.get_magnitudes() >= mc - 1e-9)
+        catalog.catalog = catalog.catalog[keep]
+        return catalog
 
     @property
     def mag_min(self) -> float:
@@ -101,6 +148,9 @@ def conform(
       above it if the last bin is closed, are dropped. Its other bins must start at testing bin
       edges, so a forecast may have coarser bins than the experiment but not shifted ones. With
       an open last bin, bins above it are kept (they fall in the open last bin).
+    * With a per-cell minimum magnitude (``mc``) or ``mask``, the rates of masked cells and of
+      bins below the minimum of their cell are set to zero, and catalog forecasts drop those
+      synthetic events, as the test catalog does.
 
     Args:
         forecast: The forecast as loaded.
@@ -119,6 +169,15 @@ def conform(
         if space.region is not None:
             forecast.region = space.region
             forecast.filter_spatial = True
+        if space.per_cell:
+            loader = forecast.loader
+
+            def cells(catalogs):
+                for c in catalogs:
+                    yield space.filter_cells(c)
+
+            forecast.catalogs = cells(forecast.catalogs)
+            forecast.loader = lambda **kw: cells(loader(**kw))
         return forecast
 
     name = forecast.name
@@ -150,14 +209,23 @@ def conform(
         raise ValueError(
             f"Forecast {name} ({window}): magnitude bins {off} are not testing bin edges"
         )
-    if i0 == 0 and i1 == fm.size:
+    if i0 == 0 and i1 == fm.size and not space.per_cell:
         return forecast
 
-    log.info(
-        f"Forecast {name} ({window}): {i0} magnitude bins below and {fm.size - i1} above the"
-        f" testing range dropped"
-    )
-    rates = forecast.data[:, i0:i1]
+    if i0 or i1 < fm.size:
+        log.info(
+            f"Forecast {name} ({window}): {i0} magnitude bins below and {fm.size - i1} above"
+            f" the testing range dropped"
+        )
+    rates = numpy.array(forecast.data[:, i0:i1], dtype=float)
+    if space.per_cell:
+        mid = forecast.region.midpoints()
+        idx = space.region.get_index_of(mid[:, 0], mid[:, 1])
+        if space.mask is not None:
+            rates[space.mask[idx]] = 0.0
+        if space.mc is not None:
+            mc = space.mc[idx][:, None]
+            rates[(fm[i0:i1][None, :] < mc - tol) & ~numpy.isnan(mc)] = 0.0
     return GriddedForecast(
         name=name,
         data=rates,
