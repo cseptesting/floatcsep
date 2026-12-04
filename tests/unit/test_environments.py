@@ -540,7 +540,7 @@ class TestDockerManagerWithSDK(unittest.TestCase):
             self.manager.image_tag, f"my_model:{self.manager.source_hash()[:12]}"
         )
         self.assertEqual(self.manager.container_name, "my_model_container")
-        self.mock_from_env.assert_called_once()
+        self.mock_from_env.assert_not_called()
         self.assertIs(self.manager.client, self.mock_client)
 
     def test_env_exists_true(self):
@@ -648,33 +648,18 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
     def test_run_command_success(self):
         fake_container = MagicMock()
-        fake_container.logs.return_value = [b"out1\n", b"out2\n"]
+        fake_container.logs.return_value = b"out1\nout2\n"
         fake_container.wait.return_value = {"StatusCode": 0}
         self.mock_client.containers.run.return_value = fake_container
-
-        with patch("floatcsep.environments.log") as mock_log:
-            self.manager.run_command()
-
-        uid, gid = os.getuid(), os.getgid()
-        try:
-            expected_volumes = {
-                Path(self.model_dir, "input"): {"bind": "/app/input", "mode": "rw"},
-                Path(self.model_dir, "forecasts"): {"bind": "/app/forecasts", "mode": "rw"},
-            }
-            self.mock_client.containers.run.assert_called_once_with(
-                self.manager.image_tag,
-                remove=False,
-                volumes=expected_volumes,
-                detach=True,
-                user=f"{uid}:{gid}",
-            )
-            fake_container.logs.assert_called_once_with(stream=True)
-            fake_container.wait.assert_called_once()
-
-            info_msgs = [args[0] for args, _ in mock_log.info.call_args_list]
-            self.assertTrue(any("out1" in m for m in info_msgs))
-        except Exception as msg:
-            print("MacOS, skipped test")
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp, "logs", "fc.log")
+            record = self.manager.run_command(log_file=log_file, cpus=2, mem_limit="1g")
+            self.assertEqual(log_file.read_text(), "out1\nout2\n")
+        kwargs = self.mock_client.containers.run.call_args.kwargs
+        self.assertEqual((kwargs["nano_cpus"], kwargs["mem_limit"]), (2 * 10**9, "1g"))
+        self.assertEqual(record["exit_code"], 0)
+        self.assertEqual(record["image"], self.manager.image_tag)
+        fake_container.remove.assert_called_once()
 
     def test_run_command_failure(self):
         fake_container = MagicMock()
@@ -682,7 +667,7 @@ class TestDockerManagerWithSDK(unittest.TestCase):
         fake_container.wait.return_value = {"StatusCode": 5}
         self.mock_client.containers.run.return_value = fake_container
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "error message"):
             self.manager.run_command()
 
     def test_run_command_overrides_entrypoint(self):
@@ -845,3 +830,38 @@ class TestEnvNameSourceHash(unittest.TestCase):
         self.assertEqual(
             left, sorted([name, f"{m.env_prefix}_fedcba987654", "run.py", "setup.cfg"])
         )
+
+
+class TestStream(unittest.TestCase):
+
+    def proc(self, rc):
+        p = MagicMock()
+        p.stdout = iter(["a\n", "b\n"])
+        p.wait.return_value = rc
+        return p
+
+    def test_log_and_record(self):
+        from floatcsep.infrastructure.environments import stream
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp, "m.log")
+            rec = stream(self.proc(0), "m", "run", log_file, env="e")
+            self.assertEqual(log_file.read_text(), "a\nb\n")
+        self.assertEqual((rec["env"], rec["exit_code"]), ("e", 0))
+
+    def test_failure_has_tail(self):
+        from floatcsep.infrastructure.environments import stream
+
+        with self.assertRaisesRegex(RuntimeError, "exit code 2: run\na\nb"):
+            stream(self.proc(2), "m", "run")
+
+
+class TestDockerLazyClient(unittest.TestCase):
+
+    @patch("docker.from_env")
+    def test_no_daemon_needed_to_construct(self, mock_from_env):
+        from floatcsep.infrastructure.environments import DockerManager
+
+        m = DockerManager("model", "/tmp/nowhere")
+        mock_from_env.assert_not_called()
+        self.assertIs(m.client, mock_from_env.return_value)

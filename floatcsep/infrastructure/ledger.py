@@ -24,6 +24,7 @@ FIELDS = (
     "host",
     "versions",
     "error",
+    "record",
 )
 
 
@@ -86,8 +87,11 @@ class Ledger:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS tasks (kind TEXT, model TEXT, window TEXT, test TEXT,"
             " status TEXT, inputs TEXT, outputs TEXT, started TEXT, duration REAL, host TEXT,"
-            " versions TEXT, error TEXT, PRIMARY KEY (kind, model, window, test))"
+            " versions TEXT, error TEXT, record TEXT, PRIMARY KEY (kind, model, window, test))"
         )
+        cols = [r[1] for r in self.db.execute("PRAGMA table_info(tasks)")]
+        if "record" not in cols:
+            self.db.execute("ALTER TABLE tasks ADD COLUMN record TEXT")
         self.db.commit()
 
     @staticmethod
@@ -194,8 +198,13 @@ class Ledger:
         self._put(task.key, status="stale", outputs=sig)
         return False, inputs
 
-    def record(self, task, inputs: str, started: datetime, duration: float, error=None) -> None:
-        """Stores the result of a task that was run."""
+    def record(
+        self, task, inputs: str, started: datetime, duration: float, error=None, out=None
+    ) -> None:
+        """
+        Stores the result of a task that was run. ``out`` is what the task returned, kept as
+        its run record if it is a dict (e.g. environment, image digest and log of a model run).
+        """
         sig = None if error else self.signature(task.outputs)
         self._put(
             task.key,
@@ -207,6 +216,7 @@ class Ledger:
             host=self.host,
             versions=self.versions,
             error=None if error is None else f"{error.__class__.__name__}: {error}",
+            record=json.dumps(out, default=str) if isinstance(out, dict) else None,
         )
 
     def close(self) -> None:

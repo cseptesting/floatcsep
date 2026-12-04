@@ -1,3 +1,4 @@
+import tempfile
 import os.path
 from pathlib import Path
 from unittest import TestCase
@@ -197,6 +198,13 @@ class TestTimeDependentModel(TestModel):
     def tearDown(self):
         patch.stopall()
 
+    def test_stage_without_build(self):
+        self.model.force_stage = True
+        self.model.stage(["w"], build=False)
+        self.mock_get_source.assert_not_called()
+        self.mock_environment_instance.create_environment.assert_not_called()
+        self.mock_registry_instance.build_tree.assert_called_once()
+
     def test_init(self):
         # Assertions to check if the components were instantiated correctly
         self.mock_registry_factory.assert_called_once_with(
@@ -334,14 +342,45 @@ class TestTimeDependentModel(TestModel):
         prep_args_mock.return_value = None
         preps_extra_mock.return_value = None
         self.model.registry.forecast_exists.return_value = False
-        self.model.create_forecast(tstring, force=True)
+        fc, env = self.outputs(self.mock_environment_instance)
+        fc.write_text("old")
+        self.model.resources = {"cpus": 2, "memory": "4g"}
+        self.assertEqual(self.model.create_forecast(tstring, force=True), {"exit_code": 0})
+        self.assertEqual(fc.read_text(), "new")
 
-        self.mock_environment_instance.run_command.assert_called_once_with(
+        env.run_command.assert_called_once_with(
             command=f"{self.func} /path/to/args_file.txt",
             input_volume=Path("input"),
             run_label=f"{self.name}_{tstring}",
-            forecast_volume="forecasts",
+            forecast_volume=fc.parent,
+            mem_limit="4g",
+            cpus=2,
+            log_file=Path(fc.parent, "logs", "fc.log"),
         )
+        self.assertNotIn("force", prep_args_mock.call_args.kwargs)
+
+    @patch("floatcsep.model.TimeDependentModel.prepare_args")
+    @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
+    def test_create_forecast_without_output_raises(self, preps_extra_mock, prep_args_mock):
+        self.model.registry.forecast_exists.return_value = False
+        fc, env = self.outputs(self.mock_environment_instance)
+        env.run_command.side_effect = None
+        with self.assertRaisesRegex(FileNotFoundError, "wrote no forecast"):
+            self.model.create_forecast("2020-01-01_2020-12-31", force=True)
+
+    def outputs(self, env):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fc = Path(tmp.name, "fc.csv")
+        self.mock_registry_instance.get_forecast_key.return_value = str(fc)
+        self.mock_registry_instance.get_forecast_dir.return_value = fc.parent
+
+        def run(**kwargs):
+            fc.write_text("new")
+            return {"exit_code": 0}
+
+        env.run_command.side_effect = run
+        return fc, env
 
     @patch("floatcsep.model.TimeDependentModel.prepare_args")
     @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
@@ -349,6 +388,7 @@ class TestTimeDependentModel(TestModel):
         tstring = "2020-01-01_2020-12-31"
         self.model.registry.forecast_exists.return_value = False
         self.mock_registry_instance.get_args_key.return_value = "/run/input/Poisson Mock/args.txt"
+        self.outputs(self.mock_environment_instance)
         self.model.create_forecast(tstring, force=True)
 
         command = self.mock_environment_instance.run_command.call_args.kwargs["command"]
@@ -364,13 +404,17 @@ class TestTimeDependentModel(TestModel):
         self.model.environment = MagicMock(spec=DockerManager)
         self.model.registry.forecast_exists.return_value = False
         self.mock_registry_instance.get_input_dir.return_value = staged
+        fc, env = self.outputs(self.model.environment)
         self.model.create_forecast(tstring, force=True)
 
-        self.model.environment.run_command.assert_called_once_with(
+        env.run_command.assert_called_once_with(
             command=f"{self.func} /app/input/args_file.txt",
             input_volume=staged,
             run_label=f"{self.name}_{tstring}",
-            forecast_volume="forecasts",
+            forecast_volume=fc.parent,
+            mem_limit=None,
+            cpus=None,
+            log_file=Path(fc.parent, "logs", "fc.log"),
         )
 
     @patch("pathlib.Path.exists", return_value=True)

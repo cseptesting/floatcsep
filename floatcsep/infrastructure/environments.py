@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import venv
 from collections import deque
 from functools import cached_property
@@ -23,6 +24,39 @@ from floatcsep.utils.helpers import dir_hash
 
 
 log = logging.getLogger("floatLogger")
+
+
+def stream(process, name: str, command: str, log_file=None, env: str = None) -> dict:
+    """
+    Streams the output of a model process to the debug log and to ``log_file``, and raises
+    with the last lines of output if it fails.
+
+    Returns:
+        The run record: environment, exit code, duration and log file.
+    """
+    t0 = time.perf_counter()
+    tail = deque(maxlen=20)
+    out = open(log_file, "w") if log_file else None
+    try:
+        for line in process.stdout:
+            log.debug(f"[{name}] {line.rstrip()}")
+            tail.append(line.rstrip())
+            if out:
+                out.write(line)
+    finally:
+        if out:
+            out.close()
+    rc = process.wait()
+    if rc != 0:
+        raise RuntimeError(
+            f"[{name}] Command failed with exit code {rc}: {command}\n" + "\n".join(tail)
+        )
+    return {
+        "env": env,
+        "exit_code": rc,
+        "duration": time.perf_counter() - t0,
+        "log": str(log_file) if log_file else None,
+    }
 
 
 class EnvironmentManager(ABC):
@@ -408,12 +442,16 @@ class CondaManager(EnvironmentManager):
                 f"[{self.base_name}] pip install failed with exit code {rc}: {cmd}"
             )
 
-    def run_command(self, command, **kwargs) -> None:
+    def run_command(self, command, log_file=None, **kwargs) -> dict:
         """
         Runs a specified command within the conda environment.
 
         Args:
             command (str): The command to be executed in the conda environment.
+            log_file (str): File where the command output is written.
+
+        Returns:
+            The run record (see :func:`stream`).
         """
         conda = self._conda_exe()
         cmd = [conda, "run", "--live-stream", "-n", self.env_name, *shlex.split(command)]
@@ -425,19 +463,7 @@ class CondaManager(EnvironmentManager):
             stderr=subprocess.STDOUT,
             universal_newlines=True,
         )
-        assert process.stdout is not None
-        tail = deque(maxlen=20)
-        for line in process.stdout:
-            log.debug(f"[{self.base_name}] {line.rstrip()}")
-            tail.append(line.rstrip())
-        rc = process.wait()
-
-        if rc != 0:
-            raise RuntimeError(
-                f"[{self.base_name}] Command failed with exit code {rc}: {command}\n"
-                + "\n".join(tail)
-            )
-        log.debug(f"[{self.base_name}] Command finished successfully.")
+        return stream(process, self.base_name, command, log_file, env=self.env_name)
 
 
 class VenvManager(EnvironmentManager):
@@ -508,12 +534,16 @@ class VenvManager(EnvironmentManager):
         cmd = f"{pip_executable} install -e {os.path.abspath(self.model_directory)}"
         self.run_command(cmd)
 
-    def run_command(self, command, **kwargs) -> None:
+    def run_command(self, command, log_file=None, **kwargs) -> dict:
         """
         Executes a specified command in the virtual environment and logs the output.
 
         Args:
             command (str): The command to be executed in the virtual environment.
+            log_file (str): File where the command output is written.
+
+        Returns:
+            The run record (see :func:`stream`).
         """
 
         activate_script = os.path.join(self.env_path, "bin", "activate")
@@ -543,15 +573,7 @@ class VenvManager(EnvironmentManager):
             universal_newlines=True,
             bufsize=1,
         )
-        assert process.stdout is not None
-        for line in process.stdout:
-            log.info(f"[{self.base_name}]: {line.rstrip()}")
-
-        rc = process.wait()
-        if rc != 0:
-            raise RuntimeError(
-                f"[{self.base_name}] Command failed with exit code {rc}: {command}"
-            )
+        return stream(process, self.base_name, command, log_file, env=self.env_name)
 
 
 class DockerManager(EnvironmentManager):
@@ -571,8 +593,11 @@ class DockerManager(EnvironmentManager):
         self.slug = slug
         self.container_name = f"{slug}_container"
 
-        # Docker SDK client
-        self.client = docker.from_env()
+    @cached_property
+    def client(self) -> docker.DockerClient:
+        """Docker SDK client, connected on first use, so a model can be set up without a
+        Docker daemon (e.g. to plot or export results)."""
+        return docker.from_env()
 
     @property
     def image_tag(self) -> str:
@@ -650,11 +675,15 @@ class DockerManager(EnvironmentManager):
         forecast_volume: Union[Path, str] = None,
         mem_limit=None,
         cpus=None,
-    ) -> None:
+        log_file=None,
+    ) -> dict:
         """
         Runs the model’s Docker container with input/ and forecasts/ mounted, executing
         ``command`` (``{func} {args_path}``) in place of the image entrypoint, if given.
-        Streams logs and checks for non-zero exit codes.
+        The container output is written to ``log_file`` and a non-zero exit code raises.
+
+        Returns:
+            The run record: environment, image and digest, exit code, duration and log file.
         """
         model_root = Path(self.model_directory).resolve()
         host_volume_input = input_volume or model_root / "input"
@@ -697,23 +726,32 @@ class DockerManager(EnvironmentManager):
 
         cid = container.id
         log.debug(f"[{self.base_name}] Using container {cid[:12]} for task {run_label}")
+        t0 = time.perf_counter()
         exit_code = container.wait().get("StatusCode", 1)
-
+        logs = container.logs(stdout=True, stderr=True).decode(errors="ignore")
+        container.remove(force=True)
+        if log_file:
+            Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_file).write_text(logs)
         if exit_code != 0:
-            logs = container.logs(stdout=True, stderr=True, tail=2000)
-            log.error(
-                f"[{self.base_name}] Container {cid[:12]} for task name {run_label} exited with"
-                f" code {exit_code}."
-            )
-            log.debug(f"[{self.base_name}]. Last logs:\n{logs.decode(errors='ignore')}")
-            container.remove(force=True)
+            tail = "\n".join(logs.splitlines()[-20:])
             raise RuntimeError(
-                f"[{self.base_name}] Container {cid[:12]} for task name {run_label} exited with"
-                f" code {exit_code}."
+                f"[{self.base_name}] Container {cid[:12]} for task {run_label} exited with"
+                f" code {exit_code}:\n{tail}"
             )
-        else:
-            container.remove(force=True)
-            log.info(f"[{self.base_name}] Finished successfully.")
+        log.info(f"[{self.base_name}] Finished successfully.")
+        try:
+            digest = self.client.images.get(self.image_tag).id
+        except (ImageNotFound, APIError):
+            digest = None
+        return {
+            "env": "docker",
+            "image": self.image_tag,
+            "digest": digest,
+            "exit_code": exit_code,
+            "duration": time.perf_counter() - t0,
+            "log": str(log_file) if log_file else None,
+        }
 
     def install_dependencies(self) -> None:
         """

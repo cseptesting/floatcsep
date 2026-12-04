@@ -20,6 +20,7 @@ class TestLedger(unittest.TestCase):
         def f():
             self.calls.append(name)
             Path(self.root, name).write_text(text)
+            return {"exit_code": 0} if name == "fc" else None
 
         return f
 
@@ -106,6 +107,7 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(row["outputs"][0][0], "fc")
         self.assertEqual(len(row["outputs"][0][3]), 64)
         self.assertIn("floatcsep", row["versions"])
+        self.assertEqual(row["record"], '{"exit_code": 0}')
         self.assertTrue(row["host"])
         self.assertEqual(len(g.ledger.rows()), 3)
 

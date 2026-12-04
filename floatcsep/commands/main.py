@@ -123,8 +123,8 @@ def plot(config: str, **kwargs) -> None:
     log.info(f"floatCSEP v{__version__} | Plot")
 
     exp = Experiment.from_yml(config_yml=config, **kwargs)
-    exp.stage_models()
-    exp.set_tasks()
+    exp.stage_models(build=False)
+    exp.set_tree()
 
     plot_catalogs(experiment=exp)
     plot_forecasts(experiment=exp)
@@ -157,7 +157,7 @@ def view(config: str, out: str = None, port: int = 8765, no_browser: bool = Fals
     """
     log.info(f"floatCSEP v{__version__} | View")
     exp = Experiment.from_yml(config_yml=config, **kwargs)
-    exp.stage_models()
+    exp.stage_models(build=False)
     exp.set_tree()
     folder = export_experiment(exp, out_dir=out)
     serve_dashboard(folder, port=port, open_browser=not no_browser)
@@ -184,7 +184,7 @@ def export(config: str, out: str = None, **kwargs) -> None:
     kwargs.pop("port", None)
     kwargs.pop("no_browser", None)
     exp = Experiment.from_yml(config_yml=config, **kwargs)
-    exp.stage_models()
+    exp.stage_models(build=False)
     exp.set_tree()
     export_experiment(exp, out_dir=out)
     log.info("Finalized")
@@ -210,7 +210,7 @@ def serve(config: str, out: str = None, port: int = 8765, no_browser: bool = Fal
     exp = Experiment.from_yml(config_yml=config, **kwargs)
     folder = Path(out) if out else exp.registry.run_dir / "dashboard"
     if not (folder / "manifest.json").exists():
-        exp.stage_models()
+        exp.stage_models(build=False)
         exp.set_tree()
         folder = export_experiment(exp, out_dir=out)
     serve_dashboard(folder, port=port, open_browser=not no_browser)
@@ -281,8 +281,8 @@ def reproduce(config: str, **kwargs) -> None:
 
     original_config = reproduced_exp.original_config
     original_exp = Experiment.from_yml(original_config, run_dir=reproduced_exp.original_run_dir)
-    original_exp.stage_models()
-    original_exp.set_tasks()
+    original_exp.stage_models(build=False)
+    original_exp.set_tree()
 
     comp = ExperimentComparison(original_exp, reproduced_exp)
     comp.compare_results()

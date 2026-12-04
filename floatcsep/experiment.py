@@ -16,6 +16,8 @@ import scipy
 from floatcsep.evaluation import Evaluation
 from floatcsep.infrastructure.logger import add_fhandler
 from floatcsep.model import Model, TimeDependentModel
+from floatcsep import schema
+from floatcsep.schema import check_experiment, check_entries
 from floatcsep.space import TestingSpace
 from floatcsep.infrastructure.registries import ExperimentRegistry
 from floatcsep.infrastructure.repositories import ResultsRepository, CatalogRepository
@@ -292,6 +294,7 @@ class Experiment:
             raise NotImplementedError(
                 f"Load for model type" f" {model_config.__class__}" f"not implemented "
             )
+        check_entries(config_dict, schema.MODEL, "model")
         for element in config_dict:
             # Check if the model is unique or has multiple submodels
 
@@ -358,17 +361,22 @@ class Experiment:
                 return test
         raise Exception(f"No existing evaluation with name {name}")
 
-    def stage_models(self) -> None:
+    def stage_models(self, build: bool = True) -> None:
         """
         Stages all the experiment's models. See :meth:`floatcsep.model.Model.stage`
+
+        Args:
+            build: If False, only the forecast paths are set (no clone, download or
+                environment build), to read the outputs of a previous run.
         """
-        log.info("Staging models")
+        log.info("Staging models" if build else "Reading models")
         for i in self.models:
             i.stage(
                 self.time_windows,
                 run_mode=self.run_mode,
                 stage_dir=self.stage_dir,
                 run_id=self.run_id,
+                build=build,
             )
             self.registry.add_model_registry(i)
 
@@ -389,6 +397,7 @@ class Experiment:
 
             with open(self.registry.abs(test_config), "r") as config:
                 config_dict = yaml.load(config, NoAliasLoader)
+            check_entries(config_dict, schema.TEST, "test")
 
             for eval_dict in config_dict:
                 eval_i = Evaluation.from_dict(eval_dict)
@@ -397,7 +406,7 @@ class Experiment:
                 tests.append(eval_i)
 
         elif isinstance(test_config, (dict, list)):
-
+            check_entries(test_config, schema.TEST, "test")
             for eval_dict in test_config:
                 eval_i = Evaluation.from_dict(eval_dict)
                 eval_i.results_repo = self.results_repo
@@ -636,6 +645,7 @@ class Experiment:
 
             # experiment configuration file
             _dict = yaml.load(yml, NoAliasLoader)
+            check_experiment(_dict)
             _dir_yml = dirname(config_yml)
 
             # Only ABSOLUTE PATH

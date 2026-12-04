@@ -6,7 +6,7 @@ import shutil
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
-from typing import List, Callable, Union, Sequence
+from typing import List, Callable, Union, Sequence, Optional
 
 import yaml
 from csep.core.forecasts import GriddedForecast, CatalogForecast
@@ -187,16 +187,19 @@ class TimeIndependentModel(Model):
             self.registry, model_class=self.__class__.__name__, **kwargs
         )
 
-    def stage(self, time_windows: Sequence[Sequence[datetime]] = None, **kwargs) -> None:
+    def stage(
+        self, time_windows: Sequence[Sequence[datetime]] = None, build: bool = True, **kwargs
+    ) -> None:
         """
         Acquire the forecast data if it is not in the file system. Sets the paths internally
         (or database pointers) to the forecast data.
 
         Args:
             time_windows (list): time_windows that the forecast data represents.
+            build (bool): If False, only the paths are set, nothing is downloaded.
         """
 
-        if self.force_stage or not self.registry.file_exists("path"):
+        if build and (self.force_stage or not self.registry.file_exists("path")):
             os.makedirs(self.registry.dir, exist_ok=True)
             self.get_source()  # now the TI version above
 
@@ -322,7 +325,12 @@ class TimeDependentModel(Model):
             )
 
     def stage(
-        self, time_windows=None, run_mode="sequential", stage_dir="results", run_id="run"
+        self,
+        time_windows=None,
+        run_mode="sequential",
+        stage_dir="results",
+        run_id="run",
+        build: bool = True,
     ) -> None:
         """
         Retrieve model artifacts and Set up its interface with the experiment.
@@ -332,6 +340,8 @@ class TimeDependentModel(Model):
         3) Prepares the registry tree: filepaths/keys corresponding to existing forecasts
            and those to be generated, as well as input catalog and arguments file.
 
+        With ``build=False`` only step 3 is done, which is enough to read stored forecasts
+        (e.g. to plot or export results), with no clone, download, environment or Docker.
         """
         need_source = (
                 self.force_stage
@@ -339,11 +349,11 @@ class TimeDependentModel(Model):
                 or (self.registry.path.is_dir() and not any(self.registry.path.iterdir()))
         )
 
-        if need_source:
+        if build and need_source:
             os.makedirs(self.registry.dir, exist_ok=True)
             self.get_source(self.zenodo_id, self.giturl, branch=self.repo_hash)
 
-        if hasattr(self, "environment"):
+        if build and hasattr(self, "environment"):
             self.environment.create_environment(force=self.force_build)
 
         self.registry.build_tree(
@@ -441,7 +451,7 @@ class TimeDependentModel(Model):
             )
         return self.conform(fc, tstring)
 
-    def create_forecast(self, tstring: str, **kwargs) -> None:
+    def create_forecast(self, tstring: str, **kwargs) -> Optional[dict]:
         """
         Creates a forecast from the model source and a given time window.
 
@@ -454,9 +464,17 @@ class TimeDependentModel(Model):
         Args:
             tstring: String representing the start and end of the forecast,
                 formatted as 'YY1-MM1-DD1_YY2-MM2-DD2'.
-            **kwargs:
+            **kwargs: ``force`` reruns the model even if the forecast exists. The others
+                are written to the args file.
+
+        Returns:
+            The run record of the environment (exit code, duration, log file and, for
+            Docker, the image digest), or None if the model was not run. The model output is
+            kept in ``forecasts/logs``. An existing forecast is removed before the run, and a
+            run that writes no forecast raises.
         """
         start_date, end_date = str2timewindow(tstring)
+        force = kwargs.pop("force", False)
 
         if not self.func:
             if not self.registry.forecast_exists(tstring):
@@ -465,7 +483,7 @@ class TimeDependentModel(Model):
                     f" {self.registry.get_forecast_key(tstring)}"
                 )
             return
-        if not kwargs.get("force") and self.registry.forecast_exists(tstring):
+        if not force and self.registry.forecast_exists(tstring):
             log.info(f"Forecast for {tstring} of model {self.name} already exists")
             return
 
@@ -483,12 +501,26 @@ class TimeDependentModel(Model):
         if isinstance(self.environment, DockerManager):
             args_path = Path("/app/input", args_path.name)
         command = f"{self.func} {shlex.quote(args_path.as_posix())}"
-        self.environment.run_command(
+        fc_path = Path(self.registry.get_forecast_key(tstring))
+        fc_path.unlink(missing_ok=True)
+        log_file = Path(forecast_dir, "logs", f"{fc_path.stem}.log")
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        res = self.__dict__.get("resources") or {}
+        record = self.environment.run_command(
             command=command,
             run_label=run_label,
             input_volume=input_dir,
             forecast_volume=forecast_dir,
+            mem_limit=res.get("memory"),
+            cpus=res.get("cpus"),
+            log_file=log_file,
         )
+        if not fc_path.is_file() or fc_path.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"{self.name} ran for {tstring} but wrote no forecast at {fc_path}"
+                f" (log: {log_file})"
+            )
+        return record
 
     def prepare_args(self, start: datetime, end: datetime, **kwargs) -> None:
         """

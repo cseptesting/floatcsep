@@ -104,9 +104,10 @@ class TaskGraph:
                 log.debug(f"[Engine] Up to date {task}")
                 return None
         started, t0 = now(), perf_counter()
-        error = None
+        error = out = None
         try:
-            return task.run()
+            out = task.run()
+            return out
         except BaseException as e:
             error = e
             raise
@@ -114,7 +115,7 @@ class TaskGraph:
             dt = perf_counter() - t0
             self.profiler.record(task, dt * 1000.0)
             if self.ledger is not None:
-                self.ledger.record(task, inputs, started, dt, error)
+                self.ledger.record(task, inputs, started, dt, error, out)
 
     def _skip(self, key: tuple) -> bool:
         if any(d in self.failed for d in self.deps[key]):
