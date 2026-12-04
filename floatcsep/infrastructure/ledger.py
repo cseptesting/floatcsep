@@ -229,6 +229,16 @@ class Ledger:
         )
         self._put(task.key, **row)
 
+    def history(self, model: str, limit: int = 50) -> list:
+        """Run records of the latest forecasts of a model that were run and are done."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT record FROM tasks WHERE kind='forecast' AND model=? AND status='done'"
+                " AND record IS NOT NULL ORDER BY started DESC LIMIT ?",
+                (str(model), limit),
+            ).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
     def mark(self, key: Sequence, status: str) -> None:
         """Sets the status of a task that is not done (e.g. ``pending``)."""
         row = self.get(key)

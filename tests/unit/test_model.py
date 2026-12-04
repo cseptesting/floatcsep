@@ -393,7 +393,9 @@ class TestTimeDependentModel(TestModel):
         fc, env = self.outputs(self.mock_environment_instance)
         fc.write_text("old")
         self.model.resources = {"cpus": 2, "memory": "4g"}
-        self.assertEqual(self.model.create_forecast(tstring, force=True), {"exit_code": 0})
+        record = self.model.create_forecast(tstring, force=True)
+        self.assertEqual(record["exit_code"], 0)
+        self.assertIn("n_input", record)
         self.assertEqual(fc.read_text(), "new")
 
         env.run_command.assert_called_once_with(

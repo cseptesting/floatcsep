@@ -101,6 +101,53 @@ class TestTaskGraph(unittest.TestCase):
         self.assertEqual(g.failed, {})
 
 
+class TestAdaptiveDispatch(unittest.TestCase):
+
+    def test_unknown_estimate_runs_alone(self):
+        live, peak = [0], [0]
+
+        def work():
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            live[0] -= 1
+
+        g, f = TaskGraph(), Funcs()
+        for i in range(4):
+            f.add(g, work, "forecast", model=str(i))
+        g.run_parallel(f, max_workers=4, cpus=4, estimate=lambda t: None)
+        self.assertEqual(peak[0], 1)
+
+    def test_memory_budget(self):
+        live, peak = [0], [0]
+
+        def work():
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            live[0] -= 1
+
+        g, f = TaskGraph(), Funcs()
+        for i in range(4):
+            f.add(g, work, "forecast", model=str(i))
+        g.run_parallel(f, max_workers=4, cpus=8, memory=10 << 30,
+                       estimate=lambda t: (1, 4 << 30))
+        self.assertEqual(peak[0], 2)
+
+    def test_out_of_memory_retried_alone(self):
+        calls = []
+
+        def oom():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("[m] Container abc exited with code 137:\nKilled")
+
+        g, f = TaskGraph(), Funcs()
+        f.add(g, oom, "forecast", model="m")
+        g.run_parallel(f, max_workers=2)
+        self.assertEqual((len(calls), g.failed), (2, {}))
+
+
 class TestFailureHandling(unittest.TestCase):
 
     def build(self):

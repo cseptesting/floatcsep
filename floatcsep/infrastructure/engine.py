@@ -9,6 +9,11 @@ from floatcsep.infrastructure.environments import DockerManager
 from floatcsep.infrastructure.ledger import now
 import logging
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 log = logging.getLogger("floatLogger")
 
 
@@ -169,7 +174,11 @@ class TaskGraph:
                 run, inputs = self._check(task)
                 if run:
                     log.debug(f"[Engine] Running {task}")
-                    self._done(task, inputs, timed(execute, task))
+                    result = timed(execute, task)
+                    if result[3] is not None and out_of_memory(result[3]):
+                        log.warning(f"[Engine] {task} ran out of memory, retrying it once")
+                        result = timed(execute, task)
+                    self._done(task, inputs, result)
         except KeyboardInterrupt:
             self._interrupt()
         finally:
@@ -182,13 +191,22 @@ class TaskGraph:
         pool: Executor = None,
         cpus: float = None,
         memory: int = None,
+        estimate: Callable = None,
     ) -> None:
         """
-        Runs the tasks in a pool, each as soon as its dependencies are done and the resources
-        it declares (:attr:`Task.cpus`, :attr:`Task.memory`) fit in the budget left. A task
-        larger than the whole budget still runs, alone. A failed task is recorded in
-        :attr:`failed` and its dependents are skipped. The ledger is checked and written here,
-        in the calling process.
+        Runs the tasks in a pool, each as soon as its dependencies are done and the machine
+        has room for it:
+
+        * CPUs: the CPUs of the running tasks plus its own fit in ``cpus``.
+        * Memory: the memory of the running tasks plus its own fits in 90% of ``memory``, and
+          the memory the machine has free right now (live) still holds it.
+
+        A task's needs are :attr:`Task.cpus` and :attr:`Task.memory`, or what ``estimate``
+        returns once its dependencies are done (e.g. from earlier runs of the same model). A
+        task that needs more than the whole machine runs alone. A task killed for lack of
+        memory is retried once, alone. A failed task is recorded in :attr:`failed` and its
+        dependents are skipped. The ledger is checked and written here, in the calling
+        process.
 
         Args:
             execute: Callable that runs one task. For a process pool it must be picklable (a
@@ -197,6 +215,9 @@ class TaskGraph:
             pool: A :class:`concurrent.futures.Executor`. Defaults to a thread pool.
             cpus: CPU budget. Defaults to the host CPU count.
             memory: Memory budget in bytes. Defaults to the host memory (0 = unlimited).
+            estimate: ``estimate(task) -> (cpus, memory)``, called when the task is ready. It
+                returns None when it cannot tell yet (e.g. a model's first run): the task
+                then runs alone, and is estimated again next time.
         """
         cpus = cpus or os.cpu_count() or 1
         memory = host_memory() if memory is None else memory
@@ -206,8 +227,7 @@ class TaskGraph:
             for d in deps:
                 dependents[d].append(k)
         ready = deque(k for k, n in indegree.items() if n == 0)
-        running = {}
-        checked = {}
+        running, checked, needs, retried = {}, {}, {}, set()
         used = [0.0, 0]
 
         log.info(f"[Engine] Running {self.ntasks} tasks in parallel (max_workers={max_workers})")
@@ -218,12 +238,14 @@ class TaskGraph:
                 if indegree[k] == 0:
                     ready.append(k)
 
-        def fits(task):
+        def fits(c, mem):
             if not running:
                 return True
-            ok_cpu = used[0] + task.cpus <= cpus
-            ok_mem = not memory or not task.memory or used[1] + task.memory <= memory
-            return ok_cpu and ok_mem
+            if used[0] + c > cpus:
+                return False
+            if not memory or not mem:
+                return True
+            return used[1] + mem <= 0.9 * memory and free_memory() - mem >= 0.05 * memory
 
         def submit(ex):
             progress = True
@@ -243,13 +265,20 @@ class TaskGraph:
                         release(key)
                         progress = True
                         continue
-                    if not fits(task) or len(running) >= max_workers:
+                    if key in needs:
+                        c, mem = needs[key]
+                    else:
+                        est = estimate(task) if estimate else (task.cpus, task.memory)
+                        c, mem = est if est is not None else (cpus, 0)
+                        if est is not None:
+                            needs[key] = est
+                    if not fits(c, mem) or len(running) >= max_workers:
                         ready.append(key)
                         continue
-                    used[0] += task.cpus
-                    used[1] += task.memory
-                    log.debug(f"[Engine] Submit {task}")
-                    running[ex.submit(timed, execute, task)] = (key, inputs)
+                    used[0] += c
+                    used[1] += mem
+                    log.debug(f"[Engine] Submit {task} ({c:g} cpus, {mem / 2**20:.0f} MB)")
+                    running[ex.submit(timed, execute, task)] = (key, inputs, c, mem)
                     progress = True
 
         own = pool is None
@@ -259,16 +288,22 @@ class TaskGraph:
             submit(pool)
             while running:
                 fut = next(as_completed(list(running)))
-                key, inputs = running.pop(fut)
+                key, inputs, c, mem = running.pop(fut)
                 task = self.tasks[key]
-                used[0] -= task.cpus
-                used[1] -= task.memory
+                used[0] -= c
+                used[1] -= mem
                 try:
                     result = fut.result()
                 except Exception as e:
                     result = (None, now(), 0.0, e)
-                self._done(task, inputs, result)
-                release(key)
+                if result[3] is not None and out_of_memory(result[3]) and key not in retried:
+                    log.warning(f"[Engine] {task} ran out of memory, retrying it alone")
+                    retried.add(key)
+                    needs[key] = (cpus, max(mem * 2, int(0.5 * memory)))
+                    ready.appendleft(key)
+                else:
+                    self._done(task, inputs, result)
+                    release(key)
                 submit(pool)
         except KeyboardInterrupt:
             self._interrupt()
@@ -276,6 +311,21 @@ class TaskGraph:
             self.profiler.end()
             if own:
                 pool.shutdown()
+
+
+def free_memory() -> int:
+    """Memory the machine has available right now, in bytes (a large number if unknown)."""
+    if psutil is None:
+        return 1 << 62
+    return psutil.virtual_memory().available
+
+
+def out_of_memory(error: Exception) -> bool:
+    """Whether a task failed because it ran out of memory (killed with code 137 or -9)."""
+    text = f"{type(error).__name__} {error}"
+    return isinstance(error, MemoryError) or any(
+        s in text for s in ("exit code 137", "exit code -9", "code 137:", "OOMKilled")
+    )
 
 
 class Profiler:

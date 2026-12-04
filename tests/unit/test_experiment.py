@@ -373,6 +373,29 @@ class TestExperiment(TestCase):
         self.assertNotIn(("forecast", "a", w[1], None), g.tasks)
         self.assertIn(("input_catalog", None, w[1], None), g.pending)
 
+    def test_estimate(self):
+        exp = Experiment.__new__(Experiment)
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.func, m.resources = "etas", "run", None
+        m.input_size.return_value = 100
+        exp.models = [m]
+        exp.ledger = MagicMock()
+        task = MagicMock(kind="forecast", model="etas", window="w")
+        exp.ledger.history.return_value = []
+        self.assertIsNone(exp.estimate(task))
+        exp.ledger.history.return_value = [
+            {"n_input": 90, "peak_memory": 1000, "cpu": 2.0},
+            {"n_input": 1000, "peak_memory": 9000, "cpu": 2.0},
+        ]
+        self.assertEqual(exp.estimate(task), (2.0, 1200))
+        m.input_size.return_value = 5000
+        self.assertEqual(exp.estimate(task), (2.0, int(9000 * 5 * 1.2)))
+        m.input_size.return_value = 10
+        self.assertEqual(exp.estimate(task), (2.0, 1200))
+        m.resources = {"cpus": 3, "memory": "1g"}
+        self.assertEqual(exp.estimate(task), (3.0, 1 << 30))
+        self.assertEqual(exp.estimate(MagicMock(kind="evaluation")), (1.0, 0))
+
     def test_plan_tasks_seeds(self):
         m = MagicMock(spec=TimeDependentModel)
         m.name, m.registry, m.func, m.func_kwargs = "a", MagicMock(), "run", {"seed": True}

@@ -17,7 +17,7 @@ class FakeTaskGraph:
     def run(self, execute):
         self.ran_serial = True
 
-    def run_parallel(self, execute, max_workers: int, pool=None):
+    def run_parallel(self, execute, max_workers: int, pool=None, estimate=None):
         self.ran_parallel = True
         self.max_workers = max_workers
 

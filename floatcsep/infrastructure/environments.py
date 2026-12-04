@@ -8,22 +8,75 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import venv
 from collections import deque
 from functools import cached_property
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Union, List
+from typing import Callable, List, Union
 import re
 import docker
 import yaml
 from docker.errors import ImageNotFound, APIError
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 from floatcsep.utils.helpers import dir_hash
 
 
 log = logging.getLogger("floatLogger")
+
+
+class Sampler(threading.Thread):
+    """
+    Samples the memory and CPU time of a running model every ``every`` seconds, for the run
+    record. ``read`` returns ``(memory_bytes, cpu_seconds)`` or None once the model is gone.
+    """
+
+    def __init__(self, read: Callable, every: float = 1.0):
+        super().__init__(daemon=True)
+        self.read, self.every = read, every
+        self.peak, self.cpu = 0, 0.0
+        self.done = threading.Event()
+
+    def run(self):
+        while not self.done.wait(self.every):
+            try:
+                val = self.read()
+            except Exception:
+                val = None
+            if val:
+                self.peak = max(self.peak, int(val[0]))
+                self.cpu = max(self.cpu, float(val[1]))
+
+    def stop(self, seconds: float) -> dict:
+        self.done.set()
+        return {"peak_memory": self.peak, "cpu": self.cpu / seconds if seconds > 0 else 0.0}
+
+
+def tree_usage(pid: int):
+    """Memory (RSS) and CPU seconds of a process and all its children."""
+    if psutil is None:
+        return None
+    try:
+        root = psutil.Process(pid)
+        procs = [root] + root.children(recursive=True)
+    except psutil.Error:
+        return None
+    mem = cpu = 0.0
+    for p in procs:
+        try:
+            mem += p.memory_info().rss
+            t = p.cpu_times()
+            cpu += t.user + t.system
+        except psutil.Error:
+            pass
+    return mem, cpu
 
 
 def stream(process, name: str, command: str, log_file=None, env: str = None) -> dict:
@@ -36,6 +89,8 @@ def stream(process, name: str, command: str, log_file=None, env: str = None) -> 
     """
     t0 = time.perf_counter()
     tail = deque(maxlen=20)
+    sampler = Sampler(lambda: tree_usage(process.pid))
+    sampler.start()
     out = open(log_file, "w") if log_file else None
     try:
         for line in process.stdout:
@@ -47,6 +102,8 @@ def stream(process, name: str, command: str, log_file=None, env: str = None) -> 
         if out:
             out.close()
     rc = process.wait()
+    dt = time.perf_counter() - t0
+    usage = sampler.stop(dt)
     if rc != 0:
         raise RuntimeError(
             f"[{name}] Command failed with exit code {rc}: {command}\n" + "\n".join(tail)
@@ -54,8 +111,9 @@ def stream(process, name: str, command: str, log_file=None, env: str = None) -> 
     return {
         "env": env,
         "exit_code": rc,
-        "duration": time.perf_counter() - t0,
+        "duration": dt,
         "log": str(log_file) if log_file else None,
+        **usage,
     }
 
 
@@ -731,7 +789,18 @@ class DockerManager(EnvironmentManager):
         cid = container.id
         log.debug(f"[{self.base_name}] Using container {cid[:12]} for task {run_label}")
         t0 = time.perf_counter()
+
+        def usage():
+            st = container.stats(stream=False)
+            mem = st.get("memory_stats", {}).get("usage", 0)
+            cpu = st.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0) / 1e9
+            return mem, cpu
+
+        sampler = Sampler(usage, every=2.0)
+        sampler.start()
         exit_code = container.wait().get("StatusCode", 1)
+        dt = time.perf_counter() - t0
+        stats = sampler.stop(dt)
         logs = container.logs(stdout=True, stderr=True).decode(errors="ignore")
         container.remove(force=True)
         if log_file:
@@ -753,8 +822,9 @@ class DockerManager(EnvironmentManager):
             "image": self.image_tag,
             "digest": digest,
             "exit_code": exit_code,
-            "duration": time.perf_counter() - t0,
+            "duration": dt,
             "log": str(log_file) if log_file else None,
+            **stats,
         }
 
     def install_dependencies(self) -> None:

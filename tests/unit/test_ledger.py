@@ -124,6 +124,12 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(ledger.get(("evaluation", "m", "w", "N"))["status"], "done")
 
 
+    def test_history(self):
+        g = self.graph()
+        g.run()
+        self.assertEqual(g.ledger.history("m"), [{"exit_code": 0}])
+        self.assertEqual(g.ledger.history("other"), [])
+
     def test_run_lock(self):
         from floatcsep.infrastructure.ledger import run_lock
 

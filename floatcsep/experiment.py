@@ -519,9 +519,11 @@ class Experiment:
                 kw = dict(self.init_kwargs, logging=False)
                 kw["catalog"] = self.registry.abs(self.catalog_repo.cat_path).as_posix()
                 with ProcessPoolExecutor(workers, initializer=init_worker, initargs=(kw,)) as pool:
-                    self.task_graph.run_parallel(execute_in_worker, workers, pool=pool)
+                    self.task_graph.run_parallel(
+                        execute_in_worker, workers, pool=pool, estimate=self.estimate
+                    )
             else:
-                self.task_graph.run_parallel(run, workers)
+                self.task_graph.run_parallel(run, workers, estimate=self.estimate)
         else:
             self.task_graph.run(run)
         log.debug("Post-run forecast registry")
@@ -543,6 +545,40 @@ class Experiment:
             errors = "\n".join(f"  {self.task_graph.tasks[k]}: {e}" for k, e in failed.items())
             n = self.task_graph.ntasks
             raise RuntimeError(f"{len(failed)} of {n} tasks failed:\n{errors}")
+
+    def estimate(self, task: Task) -> Optional[tuple]:
+        """
+        CPUs and memory a task needs, for the parallel dispatch. Catalog tasks, evaluations
+        and forecasts given as files are light (1 cpu, no memory reserved). A model run uses
+        its ``resources`` if set; otherwise what its earlier runs used (see
+        :meth:`Ledger.history`): the largest peak memory among runs with an input catalog of
+        similar size (half to twice), or else the smallest among larger inputs, or else the
+        largest peak scaled to this input, times 1.2; and the median CPU use. Without earlier
+        runs it returns None, so the run goes alone and is measured.
+        """
+        model = self.get_model(task.model) if task.kind == "forecast" else None
+        if model is None or not getattr(model, "func", None):
+            return 1.0, 0
+        res = getattr(model, "resources", None)
+        if res:
+            return float(res.get("cpus", 1)), parse_bytes(res.get("memory"))
+        ledger = self.__dict__.get("ledger")
+        hist = [h for h in (ledger.history(model.name) if ledger else []) if h.get("peak_memory")]
+        if not hist:
+            return None
+        n = model.input_size(task.window)
+        peaks = [(h.get("n_input", 0), h["peak_memory"]) for h in hist]
+        similar = [p for k, p in peaks if n / 2 <= k <= max(2 * n, 1)]
+        larger = [p for k, p in peaks if k > max(2 * n, 1)]
+        if similar:
+            mem = max(similar)
+        elif larger:
+            mem = min(larger)
+        else:
+            top = max(peaks, key=lambda x: x[1])
+            mem = top[1] * max(1.0, n / max(top[0], 1))
+        cpu = sorted(h.get("cpu", 1.0) for h in hist)[len(hist) // 2]
+        return max(0.5, round(cpu, 1)), int(mem * 1.2)
 
     def read_results(self, test: Evaluation, window: str) -> List:
         """

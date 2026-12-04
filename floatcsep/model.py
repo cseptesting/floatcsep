@@ -540,7 +540,16 @@ class TimeDependentModel(Model):
                 f"{self.name} ran for {tstring} but wrote no forecast at {fc_path}"
                 f" (log: {log_file})"
             )
+        record["n_input"] = self.input_size(tstring)
         return record
+
+    def input_size(self, tstring: str) -> int:
+        """Number of events in the input catalog of a window (0 if it has none)."""
+        try:
+            with open(self.registry.get_input_catalog_key(tstring)) as f:
+                return max(sum(1 for _ in f) - 1, 0)
+        except (OSError, KeyError, TypeError):
+            return 0
 
     def prepare_args(self, start: datetime, end: datetime, seed: int = None, **kwargs) -> None:
         """
