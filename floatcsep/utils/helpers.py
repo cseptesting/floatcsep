@@ -103,6 +103,19 @@ def parse_csep_func(func):
         )
 
 
+def parse_bytes(value) -> int:
+    """Memory size as bytes, from a number or a string such as ``512m`` or ``4g``."""
+    if value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    units = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
+    v = str(value).strip().lower().rstrip("b")
+    if v and v[-1] in units:
+        return int(float(v[:-1]) * units[v[-1]])
+    return int(float(v))
+
+
 def task_seed(seed: int, key: Sequence) -> int:
     """
     Seed of one task, derived from a base seed and the task key, so every task gets its own

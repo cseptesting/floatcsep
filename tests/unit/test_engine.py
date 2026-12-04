@@ -1,13 +1,22 @@
 import logging
 import time
 import unittest
+from concurrent.futures import ProcessPoolExecutor
 from unittest.mock import patch
 
 from floatcsep.infrastructure.engine import Task, TaskGraph, Profiler, fmt_wall
 
 
-def ok(x=None):
-    return x
+class Funcs(dict):
+    """Maps task keys to callables, and runs a task by its key (the test's ``execute``)."""
+
+    def add(self, graph, fn, *args, deps=(), **kwargs):
+        task = graph.add(Task(*args, **kwargs), deps)
+        self[task.key] = fn
+        return task
+
+    def __call__(self, task):
+        return self[task.key]()
 
 
 def boom():
@@ -18,15 +27,15 @@ def interrupt():
     raise KeyboardInterrupt
 
 
+def square(task):
+    return task.kwargs["x"] ** 2
+
+
 class TestTask(unittest.TestCase):
 
-    def test_key_and_run(self):
-        t = Task("forecast", ok, model="m", window="w1", kwargs={"x": 10})
-        self.assertEqual(t.key, ("forecast", "m", "w1", None))
-        self.assertEqual(t.run(), 10)
-
-    def test_str(self):
-        t = Task("evaluation", ok, model="m", window="w1", test="N-test")
+    def test_key_and_str(self):
+        t = Task("evaluation", model="m", window="w1", test="N-test", kwargs={"seed": 1})
+        self.assertEqual(t.key, ("evaluation", "m", "w1", "N-test"))
         self.assertEqual(str(t), "evaluation m w1 N-test")
 
 
@@ -34,49 +43,72 @@ class TestTaskGraph(unittest.TestCase):
 
     def test_add(self):
         g = TaskGraph()
-        a = g.add(Task("test_catalog", ok, window="w1"))
-        g.add(Task("forecast", ok, model="m", window="w1"), [a.key, a.key])
+        a = g.add(Task("test_catalog", window="w1"))
+        g.add(Task("forecast", model="m", window="w1"), [a.key, a.key])
         self.assertEqual(g.ntasks, 2)
         self.assertEqual(g.deps[("forecast", "m", "w1", None)], [a.key])
 
     def test_add_duplicate_raises(self):
         g = TaskGraph()
-        g.add(Task("test_catalog", ok, window="w1"))
+        g.add(Task("test_catalog", window="w1"))
         with self.assertRaises(KeyError):
-            g.add(Task("test_catalog", ok, window="w1"))
+            g.add(Task("test_catalog", window="w1"))
 
     def test_add_unknown_dependency_raises(self):
         g = TaskGraph()
         with self.assertRaisesRegex(KeyError, "unknown"):
-            g.add(Task("forecast", ok, model="m", window="w1"), [("test_catalog", None, "w1", None)])
+            g.add(Task("forecast", model="m", window="w1"), [("test_catalog", None, "w1", None)])
 
     def test_parallel_concurrency(self):
-        g = TaskGraph()
+        g, f = TaskGraph(), Funcs()
         for i in range(6):
-            g.add(Task("other", time.sleep, window=str(i), kwargs={"secs": 0.2}))
+            f.add(g, lambda: time.sleep(0.2), "other", window=str(i))
         t0 = time.perf_counter()
-        g.run_parallel(max_workers=6)
+        g.run_parallel(f, max_workers=6)
         self.assertLess(time.perf_counter() - t0, 0.8)
 
     def test_parallel_runs_dependency_first(self):
         calls = []
-        g = TaskGraph()
-        a = g.add(Task("test_catalog", lambda: calls.append("a"), window="w1"))
-        g.add(Task("forecast", lambda: calls.append("b"), model="m", window="w1"), [a.key])
-        g.run_parallel(max_workers=2)
+        g, f = TaskGraph(), Funcs()
+        a = f.add(g, lambda: calls.append("a"), "test_catalog", window="w1")
+        f.add(g, lambda: calls.append("b"), "forecast", model="m", window="w1", deps=[a.key])
+        g.run_parallel(f, max_workers=2)
         self.assertEqual(calls, ["a", "b"])
+
+    def test_process_pool(self):
+        g = TaskGraph()
+        for x in range(4):
+            g.add(Task("other", window=str(x), kwargs={"x": x}))
+        with ProcessPoolExecutor(2) as pool:
+            g.run_parallel(square, max_workers=2, pool=pool)
+        self.assertEqual(g.failed, {})
+
+    def test_resource_budget(self):
+        live, peak = [0], [0]
+
+        def work():
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            live[0] -= 1
+
+        g, f = TaskGraph(), Funcs()
+        for i in range(4):
+            f.add(g, work, "forecast", model=str(i), cpus=2)
+        f.add(g, work, "forecast", model="big", cpus=8)
+        g.run_parallel(f, max_workers=8, cpus=4)
+        self.assertEqual(peak[0], 2)
+        self.assertEqual(g.failed, {})
 
 
 class TestFailureHandling(unittest.TestCase):
 
     def build(self):
         self.calls = []
-        g = TaskGraph()
-        bad = g.add(Task("forecast", boom, model="bad", window="w1"))
-        g.add(
-            Task("evaluation", lambda: self.calls.append("child"), "bad", "w1", "T"), [bad.key]
-        )
-        g.add(Task("forecast", lambda: self.calls.append("other"), model="good", window="w2"))
+        g, self.f = TaskGraph(), Funcs()
+        bad = self.f.add(g, boom, "forecast", model="bad", window="w1")
+        self.f.add(g, lambda: self.calls.append("child"), "evaluation", "bad", "w1", "T", deps=[bad.key])
+        self.f.add(g, lambda: self.calls.append("other"), "forecast", model="good", window="w2")
         return g
 
     def check(self, g):
@@ -88,12 +120,12 @@ class TestFailureHandling(unittest.TestCase):
 
     def test_sequential(self):
         g = self.build()
-        g.run()
+        g.run(self.f)
         self.check(g)
 
     def test_parallel(self):
         g = self.build()
-        g.run_parallel(max_workers=1)
+        g.run_parallel(self.f, max_workers=1)
         self.check(g)
 
 
@@ -102,18 +134,18 @@ class TestInterrupt(unittest.TestCase):
     @patch("floatcsep.infrastructure.engine.os._exit")
     @patch("floatcsep.infrastructure.engine.DockerManager.kill_containers")
     def test_sequential(self, mock_kill, mock_exit):
-        g = TaskGraph()
-        g.add(Task("other", interrupt))
-        g.run()
+        g, f = TaskGraph(), Funcs()
+        f.add(g, interrupt, "other")
+        g.run(f)
         mock_kill.assert_called_once_with(label_key="model_timewindow")
         self.assertEqual(mock_exit.call_args[0][0], 130)
 
     @patch("floatcsep.infrastructure.engine.os._exit")
     @patch("floatcsep.infrastructure.engine.DockerManager.kill_containers")
     def test_parallel(self, mock_kill, mock_exit):
-        g = TaskGraph()
-        g.add(Task("other", interrupt))
-        g.run_parallel(max_workers=1)
+        g, f = TaskGraph(), Funcs()
+        f.add(g, interrupt, "other")
+        g.run_parallel(f, max_workers=1)
         mock_kill.assert_called_once_with(label_key="model_timewindow")
         self.assertEqual(mock_exit.call_args[0][0], 130)
 
@@ -121,20 +153,20 @@ class TestInterrupt(unittest.TestCase):
 class TestProfiler(unittest.TestCase):
 
     def test_groups(self):
-        self.assertEqual(Profiler.group_for(Task("forecast", ok, model="STEP")), "Forecasts / STEP")
-        self.assertEqual(Profiler.group_for(Task("input_catalog", ok)), "Catalogs")
-        self.assertEqual(Profiler.group_for(Task("evaluation", ok)), "Evaluations")
-        self.assertEqual(Profiler.group_for(Task("other", ok)), "Other")
+        self.assertEqual(Profiler.group_for(Task("forecast", model="STEP")), "Forecasts / STEP")
+        self.assertEqual(Profiler.group_for(Task("input_catalog")), "Catalogs")
+        self.assertEqual(Profiler.group_for(Task("evaluation")), "Evaluations")
+        self.assertEqual(Profiler.group_for(Task("other")), "Other")
 
     def test_debug_breakdown(self):
         logger = logging.getLogger("floatLogger")
         old = logger.level
         logger.setLevel(logging.DEBUG)
         try:
-            g = TaskGraph()
-            g.add(Task("test_catalog", ok))
-            g.add(Task("forecast", ok, model="STEP"))
-            g.run()
+            g, f = TaskGraph(), Funcs()
+            f.add(g, lambda: None, "test_catalog")
+            f.add(g, lambda: None, "forecast", model="STEP")
+            g.run(f)
         finally:
             logger.setLevel(old)
 

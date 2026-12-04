@@ -4,7 +4,7 @@ from collections import OrderedDict, defaultdict, deque
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Callable, Iterable, Optional
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Executor, ThreadPoolExecutor, as_completed
 from floatcsep.infrastructure.environments import DockerManager
 from floatcsep.infrastructure.ledger import now
 import logging
@@ -15,25 +15,27 @@ log = logging.getLogger("floatLogger")
 @dataclass(eq=False)
 class Task:
     """
-    A unit of work of an experiment, identified by its key ``(kind, model, window, test)``.
+    A unit of work of an experiment, held as plain data so it can be sent to another process
+    or host. It is identified by its key ``(kind, model, window, test)`` and run by an
+    ``execute(task)`` callable that resolves the key against the experiment (see
+    :func:`floatcsep.experiment.execute`).
 
     Args:
-        kind (str): Task kind, e.g. ``test_catalog``, ``input_catalog``, ``forecast`` or
-            ``evaluation``.
-        func (Callable): Callable that performs the task.
+        kind (str): ``test_catalog``, ``input_catalog``, ``forecast`` or ``evaluation``.
         model (str): Name of the model the task belongs to, if any.
         window (str): Time window string of the task, if any.
         test (str): Name of the evaluation, if any.
-        kwargs (dict): Keyword arguments passed to ``func``.
+        kwargs (dict): Plain options of the run (e.g. ``force``, ``seed``).
         spec (dict): Configuration of the task, hashed by the run ledger as its inputs.
         outputs (list): Files the task writes.
         always (bool): Run the task even if the ledger has it as done (e.g. cheap catalog
             filters, or forecasts given as files).
         adopt (bool): Record existing outputs as done if the ledger has no row of the task.
+        cpus (float): CPUs the task uses, for the parallel dispatch budget.
+        memory (int): Memory the task uses, in bytes, for the parallel dispatch budget.
     """
 
     kind: str
-    func: Callable
     model: Optional[str] = None
     window: Optional[str] = None
     test: Optional[str] = None
@@ -42,6 +44,8 @@ class Task:
     outputs: list = field(default_factory=list)
     always: bool = False
     adopt: bool = False
+    cpus: float = 1.0
+    memory: int = 0
 
     @property
     def key(self) -> tuple:
@@ -50,8 +54,21 @@ class Task:
     def __str__(self) -> str:
         return " ".join(str(i) for i in self.key if i is not None)
 
-    def run(self) -> Any:
-        return self.func(**self.kwargs)
+
+def timed(execute: Callable, task: Task) -> tuple:
+    """Runs ``execute(task)`` and returns ``(output, started, seconds, error)``."""
+    started, t0 = now(), perf_counter()
+    try:
+        return execute(task), started, perf_counter() - t0, None
+    except Exception as e:
+        return None, started, perf_counter() - t0, e
+
+
+def host_memory() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return 0
 
 
 class TaskGraph:
@@ -59,7 +76,7 @@ class TaskGraph:
     Graph of the experiment tasks, keyed by :attr:`Task.key`. A task can only depend on tasks
     already in the graph, so the insertion order is a valid sequential order. With a
     :class:`~floatcsep.infrastructure.ledger.Ledger`, tasks that are done and unchanged are
-    skipped and every task run is recorded.
+    skipped and every task run is recorded. The ledger is only used from the calling process.
 
     Args:
         ledger: Run ledger, optional.
@@ -97,25 +114,24 @@ class TaskGraph:
         self.deps[task.key] = deps
         return task
 
-    def _run_task(self, task: Task) -> Any:
+    def _check(self, task: Task) -> tuple:
+        if self.ledger is None:
+            return True, None
+        run, inputs = self.ledger.check(task, self.deps[task.key])
+        if not run:
+            log.debug(f"[Engine] Up to date {task}")
+        return run, inputs
+
+    def _done(self, task: Task, inputs, result: tuple) -> None:
+        out, started, dt, error = result
+        self.profiler.record(task, dt * 1000.0)
         if self.ledger is not None:
-            run, inputs = self.ledger.check(task, self.deps[task.key])
-            if not run:
-                log.debug(f"[Engine] Up to date {task}")
-                return None
-        started, t0 = now(), perf_counter()
-        error = out = None
-        try:
-            out = task.run()
-            return out
-        except BaseException as e:
-            error = e
-            raise
-        finally:
-            dt = perf_counter() - t0
-            self.profiler.record(task, dt * 1000.0)
-            if self.ledger is not None:
-                self.ledger.record(task, inputs, started, dt, error, out)
+            self.ledger.record(task, inputs, started, dt, error, out)
+        if error is not None:
+            self.failed[task.key] = error
+            log.error(f"[Engine] Fail {task}: {error}")
+        else:
+            log.debug(f"[Engine] Done {task}")
 
     def _skip(self, key: tuple) -> bool:
         if any(d in self.failed for d in self.deps[key]):
@@ -135,10 +151,13 @@ class TaskGraph:
             log.warning("[Engine] Exiting after cleanup.")
             os._exit(130)
 
-    def run(self) -> None:
+    def run(self, execute: Callable) -> None:
         """
         Runs the tasks sequentially, in insertion order. A failed task is recorded in
         :attr:`failed` and its dependents are skipped.
+
+        Args:
+            execute: Callable that runs one task.
         """
         log.info(f"[Engine] Running {self.ntasks} tasks.")
         self.profiler.begin(mode="sequential", ntasks=self.ntasks)
@@ -146,25 +165,40 @@ class TaskGraph:
             for key, task in self.tasks.items():
                 if self._skip(key):
                     continue
-                log.debug(f"[Engine] Running {task}")
-                try:
-                    self._run_task(task)
-                except Exception as e:
-                    self.failed[key] = e
-                    log.error(f"[Engine] Fail {task}: {e}")
+                run, inputs = self._check(task)
+                if run:
+                    log.debug(f"[Engine] Running {task}")
+                    self._done(task, inputs, timed(execute, task))
         except KeyboardInterrupt:
             self._interrupt()
         finally:
             self.profiler.end()
 
-    def run_parallel(self, max_workers: int) -> None:
+    def run_parallel(
+        self,
+        execute: Callable,
+        max_workers: int,
+        pool: Executor = None,
+        cpus: float = None,
+        memory: int = None,
+    ) -> None:
         """
-        Runs the tasks in a thread pool, each as soon as its dependencies are done. A failed
-        task is recorded in :attr:`failed` and its dependents are skipped.
+        Runs the tasks in a pool, each as soon as its dependencies are done and the resources
+        it declares (:attr:`Task.cpus`, :attr:`Task.memory`) fit in the budget left. A task
+        larger than the whole budget still runs, alone. A failed task is recorded in
+        :attr:`failed` and its dependents are skipped. The ledger is checked and written here,
+        in the calling process.
 
         Args:
-            max_workers (int): Number of concurrent tasks.
+            execute: Callable that runs one task. For a process pool it must be picklable (a
+                module-level function).
+            max_workers (int): Maximum number of concurrent tasks.
+            pool: A :class:`concurrent.futures.Executor`. Defaults to a thread pool.
+            cpus: CPU budget. Defaults to the host CPU count.
+            memory: Memory budget in bytes. Defaults to the host memory (0 = unlimited).
         """
+        cpus = cpus or os.cpu_count() or 1
+        memory = host_memory() if memory is None else memory
         indegree = {k: len(d) for k, d in self.deps.items()}
         dependents = defaultdict(list)
         for k, deps in self.deps.items():
@@ -172,6 +206,8 @@ class TaskGraph:
                 dependents[d].append(k)
         ready = deque(k for k, n in indegree.items() if n == 0)
         running = {}
+        checked = {}
+        used = [0.0, 0]
 
         log.info(f"[Engine] Running {self.ntasks} tasks in parallel (max_workers={max_workers})")
 
@@ -181,34 +217,64 @@ class TaskGraph:
                 if indegree[k] == 0:
                     ready.append(k)
 
-        def submit(executor):
-            while ready and len(running) < max_workers:
-                key = ready.popleft()
-                if self._skip(key):
-                    release(key)
-                    continue
-                log.debug(f"[Engine] Submit {self.tasks[key]}")
-                running[executor.submit(self._run_task, self.tasks[key])] = key
+        def fits(task):
+            if not running:
+                return True
+            ok_cpu = used[0] + task.cpus <= cpus
+            ok_mem = not memory or not task.memory or used[1] + task.memory <= memory
+            return ok_cpu and ok_mem
 
+        def submit(ex):
+            progress = True
+            while progress and ready and len(running) < max_workers:
+                progress = False
+                for _ in range(len(ready)):
+                    key = ready.popleft()
+                    task = self.tasks[key]
+                    if self._skip(key):
+                        release(key)
+                        progress = True
+                        continue
+                    if key not in checked:
+                        checked[key] = self._check(task)
+                    run, inputs = checked[key]
+                    if not run:
+                        release(key)
+                        progress = True
+                        continue
+                    if not fits(task) or len(running) >= max_workers:
+                        ready.append(key)
+                        continue
+                    used[0] += task.cpus
+                    used[1] += task.memory
+                    log.debug(f"[Engine] Submit {task}")
+                    running[ex.submit(timed, execute, task)] = (key, inputs)
+                    progress = True
+
+        own = pool is None
+        pool = pool or ThreadPoolExecutor(max_workers=max_workers)
         self.profiler.begin(mode=f"parallel (max_workers={max_workers})", ntasks=self.ntasks)
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            try:
-                submit(ex)
-                while running:
-                    fut = next(as_completed(list(running)))
-                    key = running.pop(fut)
-                    try:
-                        fut.result()
-                        log.debug(f"[Engine] Done {self.tasks[key]}")
-                    except Exception as e:
-                        self.failed[key] = e
-                        log.error(f"[Engine] Fail {self.tasks[key]}: {e}")
-                    release(key)
-                    submit(ex)
-            except KeyboardInterrupt:
-                self._interrupt()
-            finally:
-                self.profiler.end()
+        try:
+            submit(pool)
+            while running:
+                fut = next(as_completed(list(running)))
+                key, inputs = running.pop(fut)
+                task = self.tasks[key]
+                used[0] -= task.cpus
+                used[1] -= task.memory
+                try:
+                    result = fut.result()
+                except Exception as e:
+                    result = (None, now(), 0.0, e)
+                self._done(task, inputs, result)
+                release(key)
+                submit(pool)
+        except KeyboardInterrupt:
+            self._interrupt()
+        finally:
+            self.profiler.end()
+            if own:
+                pool.shutdown()
 
 
 class Profiler:

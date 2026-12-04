@@ -26,19 +26,22 @@ class TestLedger(unittest.TestCase):
 
     def graph(self, cat="cat-1", spec=1, ledger=None, fail=False):
         g = TaskGraph(ledger=ledger or Ledger(self.root / "ledger.db", self.root))
-        c = g.add(
-            Task("test_catalog", self.writer("cat", cat), window="w", always=True,
-                 outputs=[self.root / "cat"])
-        )
-        func = self.boom if fail else self.writer("fc", f"fc-{spec}")
+        funcs = {}
+        c = g.add(Task("test_catalog", window="w", always=True, outputs=[self.root / "cat"]))
+        funcs[c.key] = self.writer("cat", cat)
         f = g.add(
-            Task("forecast", func, model="m", window="w", spec={"p": spec},
-                 outputs=[self.root / "fc"], adopt=True)
+            Task("forecast", model="m", window="w", spec={"p": spec}, outputs=[self.root / "fc"],
+                 adopt=True)
         )
-        g.add(
-            Task("evaluation", self.writer("res", "res"), "m", "w", "N", outputs=[self.root / "res"]),
-            [c.key, f.key],
-        )
+        funcs[f.key] = self.boom if fail else self.writer("fc", f"fc-{spec}")
+        e = g.add(Task("evaluation", "m", "w", "N", outputs=[self.root / "res"]), [c.key, f.key])
+        funcs[e.key] = self.writer("res", "res")
+
+        def execute(task):
+            return funcs[task.key]()
+
+        g.run = lambda: TaskGraph.run(g, execute)
+        g.run_parallel = lambda max_workers: TaskGraph.run_parallel(g, execute, max_workers)
         return g
 
     def boom(self):

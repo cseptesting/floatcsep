@@ -65,6 +65,7 @@ EXPERIMENT = {
     "force_rerun",
     "rerun_stale",
     "concurrent_tasks",
+    "executor",
     *TIME,
     *REGION,
 }

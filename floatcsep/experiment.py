@@ -1,10 +1,12 @@
 import datetime
 import filecmp
+import functools
 import hashlib
 import logging
 import os
 import shutil
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Union, List, Dict, Sequence
 
@@ -29,6 +31,7 @@ from floatcsep.utils.helpers import (
     timewindow2str,
     parse_nested_dicts,
     task_seed,
+    parse_bytes,
 )
 from floatcsep.infrastructure.engine import Task, TaskGraph
 from floatcsep.infrastructure.ledger import Ledger
@@ -139,6 +142,8 @@ class Experiment:
         report_hook: dict = None,
         **kwargs,
     ) -> None:
+        init = {k: v for k, v in locals().items() if k not in ("self", "kwargs", "__class__")}
+        self.init_kwargs = {**init, **kwargs}
         # todo
         #  - instantiate from full experiment register (ignoring test/models
         #  config), or self-awareness functions?
@@ -236,6 +241,9 @@ class Experiment:
         self.report_hook = report_hook if report_hook else {}
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
+        self.executor = kwargs.get("executor", "threads")
+        if self.executor not in ("threads", "processes"):
+            raise ValueError(f"executor must be 'threads' or 'processes', not '{self.executor}'")
         self.ledger = None
 
     def __getattr__(self, item: str) -> object:
@@ -457,10 +465,8 @@ class Experiment:
             timewindow2str(self.time_windows),
             self.models,
             self.tests,
-            self.catalog_repo,
             self.registry,
             td=self.exp_class in ("td", "time_dependent"),
-            region=self.region,
             force=self.force_rerun,
             ledger=self.ledger,
             seed=self.seed,
@@ -477,12 +483,19 @@ class Experiment:
          - Queuer?
         """
 
+        run = functools.partial(execute, self)
         if self.run_mode == "parallel":
             cpu_count = os.cpu_count() or 4
             workers = getattr(self, "concurrent_tasks", None) or min(cpu_count, 32)
-            self.task_graph.run_parallel(max_workers=workers)
+            if self.__dict__.get("executor") == "processes":
+                kw = dict(self.init_kwargs, logging=False)
+                kw["catalog"] = self.registry.abs(self.catalog_repo.cat_path).as_posix()
+                with ProcessPoolExecutor(workers, initializer=init_worker, initargs=(kw,)) as pool:
+                    self.task_graph.run_parallel(execute_in_worker, workers, pool=pool)
+            else:
+                self.task_graph.run_parallel(run, workers)
         else:
-            self.task_graph.run()
+            self.task_graph.run(run)
         log.debug("Post-run forecast registry")
         log_models_tree(log, self.registry, self.time_windows)
         log.debug("Post-run result summary")
@@ -668,10 +681,8 @@ def plan_tasks(
     windows: List[str],
     models: List[Model],
     tests: List[Evaluation],
-    catalogs: CatalogRepository,
     registry: ExperimentRegistry,
     td: bool = False,
-    region=None,
     force: bool = False,
     ledger: Ledger = None,
     seed: int = None,
@@ -679,6 +690,7 @@ def plan_tasks(
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
     keyed by ``(kind, model, window, test)`` and linked to the tasks whose outputs it uses.
+    The tasks are plain data, run by :func:`execute`.
 
     * A forecast of a time-dependent model run from source needs the input catalog of its
       window.
@@ -695,10 +707,8 @@ def plan_tasks(
         windows: Time window strings.
         models: Experiment models.
         tests: Experiment evaluations.
-        catalogs: The experiment catalog repository.
         registry: The experiment registry, with its tree built.
         td: Whether input catalogs are needed (time-dependent experiment).
-        region: Testing region, passed to the evaluations.
         force: Whether to recreate existing forecasts (without a ledger).
         ledger: Run ledger. If given, it decides which tasks run.
         seed: Experiment seed. Each evaluation whose function takes a ``seed``, and each model
@@ -710,7 +720,6 @@ def plan_tasks(
         The task graph.
     """
     graph = TaskGraph(ledger=ledger)
-    by_name = {m.name: m for m in models}
     specs = {m.name: m.fingerprint() for m in models}
     tdm = [m for m in models if isinstance(m, TimeDependentModel)]
 
@@ -722,22 +731,13 @@ def plan_tasks(
 
     for w in windows:
         graph.add(
-            Task(
-                "test_catalog",
-                catalogs.set_test_cats,
-                window=w,
-                kwargs={"tstring": w},
-                outputs=[registry.get_test_catalog_key(w)],
-                always=True,
-            )
+            Task("test_catalog", window=w, outputs=[registry.get_test_catalog_key(w)], always=True)
         )
         if td:
             graph.add(
                 Task(
                     "input_catalog",
-                    catalogs.set_input_cats,
                     window=w,
-                    kwargs={"tstring": w, "models": models},
                     outputs=[m.registry.get_input_catalog_key(w) for m in tdm],
                     always=True,
                 )
@@ -745,7 +745,7 @@ def plan_tasks(
         for m in models:
             src = bool(getattr(m, "func", None))
             deps = [("input_catalog", None, w, None)] if td and src else []
-            kw = {"tstring": w, "force": force or (src and ledger is not None)}
+            kw = {"force": force or (src and ledger is not None)}
             spec = specs[m.name]
             fk = getattr(m, "func_kwargs", None) or {}
             if src and "seed" in fk:
@@ -753,10 +753,10 @@ def plan_tasks(
                 if base is not None:
                     kw["seed"] = task_seed(base, fc(m.name, w))
                     spec = {**spec, "seed": kw["seed"]}
+            res = getattr(m, "resources", None) or {}
             graph.add(
                 Task(
                     "forecast",
-                    m.create_forecast,
                     model=m.name,
                     window=w,
                     kwargs=kw,
@@ -764,55 +764,85 @@ def plan_tasks(
                     outputs=[m.registry.get_forecast_key(w)],
                     always=not src,
                     adopt=True,
+                    cpus=float(res.get("cpus", 1)),
+                    memory=parse_bytes(res.get("memory")),
                 ),
                 deps,
             )
 
     for t in tests:
-        ref = by_name[t.ref_model] if t.ref_model else None
         base = t.func_kwargs.get("seed", seed) if t.takes_seed else None
 
-        def add(m, w, kw, deps):
+        def add(m, w, deps):
             key = ("evaluation", m.name, w, t.name)
-            spec = t.fingerprint()
+            spec, kw = t.fingerprint(), {}
             if base is not None:
                 kw["seed"] = spec["seed"] = task_seed(base, key)
-            graph.add(
-                Task(
-                    "evaluation",
-                    t.compute,
-                    m.name,
-                    w,
-                    t.name,
-                    kw,
-                    spec=spec,
-                    outputs=[registry.get_result_key(w, t.name, m.name)],
-                ),
-                deps,
-            )
+            outputs = [registry.get_result_key(w, t.name, m.name)]
+            graph.add(Task(*key, kwargs=kw, spec=spec, outputs=outputs), deps)
 
+        ref = t.ref_model
         if t.type in ("consistency", "comparative"):
             for w in windows:
                 for m in models:
-                    deps = [fc(m.name, w)] + ([fc(ref.name, w)] if ref else []) + [cat(w)]
-                    kw = {"timewindow": w, "model": m, "region": region}
-                    if t.type == "comparative":
-                        kw["ref_model"] = ref
-                    add(m, w, kw, deps)
+                    add(m, w, [fc(m.name, w)] + ([fc(ref, w)] if ref else []) + [cat(w)])
         elif t.type in ("sequential", "sequential_comparative"):
             for m in models:
                 deps = [fc(m.name, w) for w in windows]
-                kw = {"timewindow": windows, "model": m, "region": region}
                 if t.type == "sequential_comparative":
-                    kw["ref_model"] = ref
-                    deps += [fc(ref.name, w) for w in windows]
-                add(m, windows[-1], kw, deps + [cat(w) for w in windows])
+                    deps += [fc(ref, w) for w in windows]
+                add(m, windows[-1], deps + [cat(w) for w in windows])
         elif t.type == "batch":
             w = windows[-1]
             for m in models:
-                kw = {"timewindow": w, "ref_model": models, "model": m, "region": region}
-                add(m, w, kw, [fc(i.name, w) for i in models] + [cat(w)])
+                add(m, w, [fc(i.name, w) for i in models] + [cat(w)])
     return graph
+
+
+def execute(exp: "Experiment", task: Task):
+    """
+    Runs a task of an experiment, resolving its key to the experiment's catalogs, models and
+    tests.
+
+    Args:
+        exp: The experiment, with models staged and its tree built.
+        task: The task.
+
+    Returns:
+        What the task returns (e.g. the run record of a model run).
+    """
+    if task.kind == "test_catalog":
+        return exp.catalog_repo.set_test_cats(task.window)
+    if task.kind == "input_catalog":
+        return exp.catalog_repo.set_input_cats(task.window, exp.models)
+    if task.kind == "forecast":
+        return exp.get_model(task.model).create_forecast(task.window, **task.kwargs)
+    if task.kind == "evaluation":
+        test = exp.get_test(task.test)
+        windows = timewindow2str(exp.time_windows)
+        tw = windows if test.type in ("sequential", "sequential_comparative") else task.window
+        ref = exp.get_model(test.ref_model) if test.ref_model else None
+        if test.type == "batch":
+            ref = exp.models
+        return test.compute(
+            tw, exp.get_model(task.model), ref_model=ref, region=exp.region, **task.kwargs
+        )
+    raise ValueError(f"Unknown task kind '{task.kind}'")
+
+
+_worker = {}
+
+
+def init_worker(kwargs: dict) -> None:
+    """Loads the experiment once in a worker process of a process pool."""
+    exp = Experiment(**kwargs)
+    exp.stage_models(build=False)
+    exp.set_tree()
+    _worker["exp"] = exp
+
+
+def execute_in_worker(task: Task):
+    return execute(_worker["exp"], task)
 
 
 class ExperimentComparison:

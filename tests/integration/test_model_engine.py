@@ -2,6 +2,9 @@ import time
 import unittest
 import logging
 
+from types import SimpleNamespace
+
+from floatcsep.experiment import execute as run_task
 from floatcsep.infrastructure.engine import TaskGraph, Task
 
 
@@ -41,19 +44,14 @@ class TestEngineModelIntegration(unittest.TestCase):
         mdl = Model("Dummy")
 
         g = TaskGraph()
-        t_cat = g.add(Task("test_catalog", cat.set_test_cats, window="W1", kwargs={"tstring": "W1"}))
-        g.add(
-            Task(
-                "forecast",
-                mdl.create_forecast,
-                model=mdl.name,
-                window="W1",
-                kwargs={"tstring": "W1", "force": False},
-            ),
-            [t_cat.key],
-        )
+        t_cat = g.add(Task("test_catalog", window="W1"))
+        g.add(Task("forecast", model=mdl.name, window="W1", kwargs={"force": False}), [t_cat.key])
+        exp = SimpleNamespace(catalog_repo=cat, get_model=lambda name: mdl)
 
-        g.run()
+        def execute(task):
+            return run_task(exp, task)
+
+        g.run(execute)
 
         self.assertIn(("set_test_cats", "W1"), cat.calls)
         self.assertIn(("create_forecast", "W1", False), mdl.calls)
@@ -63,19 +61,14 @@ class TestEngineModelIntegration(unittest.TestCase):
         mdl = Model("STEP")
 
         g = TaskGraph()
-        t_cat = g.add(Task("test_catalog", cat.set_test_cats, window="W2", kwargs={"tstring": "W2"}))
-        g.add(
-            Task(
-                "forecast",
-                mdl.create_forecast,
-                model=mdl.name,
-                window="W2",
-                kwargs={"tstring": "W2", "force": True},
-            ),
-            [t_cat.key],
-        )
+        t_cat = g.add(Task("test_catalog", window="W2"))
+        g.add(Task("forecast", model=mdl.name, window="W2", kwargs={"force": True}), [t_cat.key])
+        exp = SimpleNamespace(catalog_repo=cat, get_model=lambda name: mdl)
 
-        g.run_parallel(max_workers=2)
+        def execute(task):
+            return run_task(exp, task)
+
+        g.run_parallel(execute, max_workers=2)
 
         self.assertIn(("set_test_cats", "W2"), cat.calls)
         self.assertIn(("create_forecast", "W2", True), mdl.calls)

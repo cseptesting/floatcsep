@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import os.path
 
 from datetime import datetime
@@ -8,6 +9,7 @@ import numpy.testing
 import csep.core.regions
 from csep.core.forecasts import GriddedForecast
 
+from floatcsep.experiment import execute
 from floatcsep.infrastructure.engine import TaskGraph, Task
 from floatcsep.model import TimeIndependentModel, TimeDependentModel
 from floatcsep.utils.helpers import timewindow2str
@@ -151,7 +153,8 @@ def test_time_independent_model_with_engine_taskgraph(monkeypatch):
 
     g = TaskGraph()
     w = "2023-01-01_2023-01-02"
-    g.add(Task("forecast", m.create_forecast, m.name, w, kwargs={"tstring": w, "force": True}))
-    g.run()
+    g.add(Task("forecast", m.name, w, kwargs={"force": True}))
+    exp = SimpleNamespace(get_model=lambda name: m)
+    g.run(lambda task: execute(exp, task))
 
     assert ("2023-01-01_2023-01-02", True) in calls
