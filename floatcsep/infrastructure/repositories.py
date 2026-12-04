@@ -463,7 +463,7 @@ class CatalogForecastRepository(ForecastRepository):
 
         fc_path = self.registry.get_forecast_key(tstring)
         fmt = self.registry.fmt
-        f_parser = getattr(CatalogForecastParsers, fmt[1:] if fmt.endswith(".") else fmt)
+        f_parser = getattr(CatalogForecastParsers, fmt[1:] if fmt.startswith(".") else fmt)
 
         forecast_ = f_parser(
             fc_path,

@@ -1,3 +1,5 @@
+import yaml
+import json
 import tempfile
 import os.path
 from pathlib import Path
@@ -197,6 +199,34 @@ class TestTimeDependentModel(TestModel):
 
     def tearDown(self):
         patch.stopall()
+
+    def test_prepare_args_merge_order(self):
+        start, end = datetime(2020, 1, 1), datetime(2020, 1, 2)
+        self.model.func_kwargs = {"a": 2, "start_date": "bad", "nested": {"x": 2}}
+        for ext in ("txt", "json", "yml"):
+            with tempfile.TemporaryDirectory() as tmp:
+                tpl, dest = Path(tmp, f"tpl.{ext}"), Path(tmp, f"args.{ext}")
+                if ext == "txt":
+                    tpl.write_text("a = 0\nb = 0\n")
+                elif ext == "json":
+                    tpl.write_text('{"a": 0, "b": 0}')
+                else:
+                    tpl.write_text("a: 0\nb: 0\nnested:\n  x: 0\n  y: 0\n")
+                self.mock_registry_instance.get_args_template_path.return_value = tpl
+                self.mock_registry_instance.get_args_key.return_value = str(dest)
+                self.model.prepare_args(start, end, a=1, b=1)
+                text = dest.read_text()
+                if ext == "txt":
+                    data = dict(l.split(" = ") for l in text.splitlines())
+                elif ext == "json":
+                    data = json.loads(text)
+                else:
+                    data = yaml.safe_load(text)
+                self.assertEqual(str(data["a"]), "2", ext)
+                self.assertEqual(str(data["b"]), "1", ext)
+                self.assertEqual(data["start_date"], start.isoformat(), ext)
+                if ext == "yml":
+                    self.assertEqual(data["nested"], {"x": 2, "y": 0})
 
     def test_stage_without_build(self):
         self.model.force_stage = True

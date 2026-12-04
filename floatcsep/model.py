@@ -534,6 +534,9 @@ class TimeDependentModel(Model):
             end: end date of the forecast timewindow
             **kwargs: represents additional model arguments (name/value pair)
 
+        The values are merged in the same order for every format (txt, json, yml): the
+        template in the model's input folder, then ``kwargs``, then ``func_kwargs`` from the
+        model configuration, and last the window dates, which always win.
         """
         window_str = timewindow2str([start, end])
 
@@ -570,12 +573,10 @@ class TimeDependentModel(Model):
                         f.write(f"{k} = {data[k]}\n")
 
             data = load_kv(tpl_path)
+            data.update(kwargs or {})
+            data.update(self.func_kwargs or {})
             data["start_date"] = start.isoformat()
             data["end_date"] = end.isoformat()
-            for k, v in (kwargs or {}).items():
-                data[k] = v
-            for k, v in (self.func_kwargs or {}).items():
-                data[k] = v
             dump_kv(dest_path, data)
 
         elif suffix == ".json":
@@ -583,10 +584,10 @@ class TimeDependentModel(Model):
             if tpl_path.exists():
                 with open(tpl_path, "r") as f:
                     base = json.load(f) or {}
-            base["start_date"] = start.isoformat()
-            base["end_date"] = end.isoformat()
             base.update(kwargs or {})
             base.update(self.func_kwargs or {})
+            base["start_date"] = start.isoformat()
+            base["end_date"] = end.isoformat()
 
             with open(dest_path, "w") as f:
                 json.dump(base, f, indent=2)
@@ -597,9 +598,6 @@ class TimeDependentModel(Model):
                     data = yaml.safe_load(f) or {}
             else:
                 data = {}
-
-            data["start_date"] = start.isoformat()
-            data["end_date"] = end.isoformat()
 
             def nested_update(dest: dict, src: dict, max_depth: int = 3, _lvl: int = 1):
                 for key, val in (src or {}).items():
@@ -613,8 +611,10 @@ class TimeDependentModel(Model):
                     else:
                         dest[key] = val
 
-            nested_update(data, self.func_kwargs or {})
             nested_update(data, kwargs or {})
+            nested_update(data, self.func_kwargs or {})
+            data["start_date"] = start.isoformat()
+            data["end_date"] = end.isoformat()
             with open(dest_path, "w") as f:
                 yaml.safe_dump(data, f, indent=2)
 
@@ -631,6 +631,9 @@ class TimeDependentModel(Model):
             end: end date of the forecast timewindow
             **kwargs: represents additional model arguments (name/value pair)
 
+        The values are merged in the same order for every format (txt, json, yml): the
+        template in the model's input folder, then ``kwargs``, then ``func_kwargs`` from the
+        model configuration, and last the window dates, which always win.
         """
         window_str = timewindow2str([start, end])
 
