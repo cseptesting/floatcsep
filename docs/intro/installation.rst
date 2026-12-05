@@ -157,12 +157,11 @@ install **floatCSEP** by:
 
 .. _docker-install:
 
-Docker (Model Containerization & Parallel Run)
-----------------------------------------------
+Docker (Model Containerization)
+-------------------------------
 
-Some tutorials and experiments **containerize models with Docker**, and the engine can use Docker
-for **parallel** execution. To use these features, please install Docker and (on Linux) perform the
-post-installation steps:
+Some tutorials and experiments **containerize models with Docker**. To run them, please install Docker
+and (on Linux) perform the post-installation steps:
 
 - Docker install guide: https://docs.docker.com/engine/install/
 - Linux post-installation (non-root usage and add your user to the `docker` group):

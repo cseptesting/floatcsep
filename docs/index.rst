@@ -200,6 +200,7 @@ Collaborators
    :github:
 
    reference/api_reference
+   reference/developer
    Getting Help <https://github.com/cseptesting/floatcsep/issues>
    Contributing <https://github.com/cseptesting/floatcsep/blob/master/CONTRIBUTING.md>
    License <https://github.com/cseptesting/floatcsep/blob/master/LICENSE>
