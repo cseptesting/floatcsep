@@ -117,7 +117,7 @@ def plot_forecasts(experiment: "Experiment") -> None:
             plot_forecasts:
                 projection: Mercator
                 basemap: google-satellite
-                cmap: magma
+                colormap: magma
 
     The default is ``plot_forecasts: True``
 
@@ -379,6 +379,35 @@ def plot_custom(experiment: "Experiment"):
     return
 
 
+RENAMED = {
+    "cmap": "colormap",
+    "region_border": "plot_region",
+    "tile_scaling": "tile_depth",
+    "linewidth": "coastline_linewidth",
+    "linecolor": "coastline_color",
+    "cticks_fontsize": "colorbar_ticksize",
+    "clabel_fontsize": "colorbar_labelsize",
+    "title_size": "title_fontsize",
+    "labelspacing": "legend_labelspacing",
+}
+
+
+def rename_plot_args(cfg: dict) -> dict:
+    """
+    Renames the plot arguments of pyCSEP < 0.8 (e.g. ``cmap``) to the current ones
+    (``colormap``), also in a nested ``catalog`` block, so older configurations keep working.
+    """
+    out = {}
+    for key, val in cfg.items():
+        if key == "catalog" and isinstance(val, dict):
+            val = rename_plot_args(val)
+        if key in RENAMED:
+            log.warning(f"Plot argument '{key}' is now '{RENAMED[key]}'")
+            key = RENAMED[key]
+        out[key] = val
+    return out
+
+
 def parse_plot_config(plot_config: Union[dict, str, bool]):
     """
     Parses the configuration of a given plot directive, usually gotten from the experiment
@@ -403,7 +432,7 @@ def parse_plot_config(plot_config: Union[dict, str, bool]):
         return
 
     elif isinstance(plot_config, dict):
-        return plot_config
+        return rename_plot_args(plot_config)
 
     elif isinstance(plot_config, str):
         # Parse the script path and function name

@@ -156,3 +156,16 @@ class TestPlotHandler(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRenamePlotArgs(unittest.TestCase):
+
+    def test_legacy_names(self):
+        cfg = plot_handler.parse_plot_config(
+            {"cmap": "magma", "region_border": True, "catalog": {"labelspacing": 1}, "alpha": 1}
+        )
+        self.assertEqual(
+            cfg,
+            {"colormap": "magma", "plot_region": True, "catalog": {"legend_labelspacing": 1},
+             "alpha": 1},
+        )

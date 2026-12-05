@@ -24,11 +24,11 @@ postprocess:
   plot_catalog:
     markercolor: blue
   plot_forecasts:
-    cmap: magma
-    region_border: True
+    colormap: magma
+    plot_region: True
     basemap: ESRI_terrain
-    clabel_fontsize: 14
-    cticks_fontsize: 12
+    colorbar_labelsize: 14
+    colorbar_ticksize: 12
     alpha_exp: 0.8
     catalog:
       legend: True
