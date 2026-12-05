@@ -1,0 +1,22 @@
+{
+    "name": "Sequential Likelihood",
+    "sim_name": "TripleS-CPTI",
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": 1,
+    "observed_statistic": [
+        -81.62476970194506,
+        -95.57104999382769,
+        -163.06457208663045,
+        -171.43858294461558
+    ],
+    "test_distribution": [
+        0,
+        1,
+        2,
+        3
+    ],
+    "status": "normal",
+    "min_mw": 5.0,
+    "type": "EvaluationResult"
+}

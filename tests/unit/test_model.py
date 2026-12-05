@@ -1,3 +1,6 @@
+import yaml
+import json
+import tempfile
 import os.path
 from pathlib import Path
 from unittest import TestCase
@@ -56,6 +59,13 @@ class TestTimeIndependentModel(TestModel):
         self.assertEqual(name, model.name)
         self.assertEqual(Path(fname), model.registry.path)
         self.assertEqual(1, model.forecast_unit)
+
+    def test_fingerprint_is_config_entry(self):
+        fname = os.path.join(self._dir, "model.csv")
+        entry = {"model_path": fname, "workdir": "/somewhere", "resources": {"cpus": 2},
+                 "forecast_unit": 5}
+        model = TimeIndependentModel.from_dict({"mock": entry})
+        self.assertEqual(model.fingerprint(), {"config": {"model_path": fname, "forecast_unit": 5}})
 
     @patch("os.makedirs")
     @patch("floatcsep.model.TimeIndependentModel.get_source")
@@ -197,6 +207,52 @@ class TestTimeDependentModel(TestModel):
     def tearDown(self):
         patch.stopall()
 
+    def test_prepare_args_merge_order(self):
+        start, end = datetime(2020, 1, 1), datetime(2020, 1, 2)
+        self.model.func_kwargs = {"a": 2, "start_date": "bad", "nested": {"x": 2}}
+        for ext in ("txt", "json", "yml"):
+            with tempfile.TemporaryDirectory() as tmp:
+                tpl, dest = Path(tmp, f"tpl.{ext}"), Path(tmp, f"args.{ext}")
+                if ext == "txt":
+                    tpl.write_text("a = 0\nb = 0\n")
+                elif ext == "json":
+                    tpl.write_text('{"a": 0, "b": 0}')
+                else:
+                    tpl.write_text("a: 0\nb: 0\nnested:\n  x: 0\n  y: 0\n")
+                self.mock_registry_instance.get_args_template_path.return_value = tpl
+                self.mock_registry_instance.get_args_key.return_value = str(dest)
+                self.model.prepare_args(start, end, a=1, b=1)
+                text = dest.read_text()
+                if ext == "txt":
+                    data = dict(l.split(" = ") for l in text.splitlines())
+                elif ext == "json":
+                    data = json.loads(text)
+                else:
+                    data = yaml.safe_load(text)
+                self.assertEqual(str(data["a"]), "2", ext)
+                self.assertEqual(str(data["b"]), "1", ext)
+                self.assertEqual(data["start_date"], start.isoformat(), ext)
+                if ext == "yml":
+                    self.assertEqual(data["nested"], {"x": 2, "y": 0})
+
+    def test_reuse_catalog_forecast(self):
+        fc = MagicMock()
+        self.mock_repository_instance.load_forecast.return_value = fc
+        self.model.reuse_forecast = True
+        self.assertIs(self.model.get_forecast("w1"), fc)
+        fc._event_counts = [1, 1]
+        self.assertIs(self.model.get_forecast("w1"), fc)
+        self.assertEqual(fc._event_counts, [])
+        self.model.get_forecast("w2")
+        self.assertEqual(self.mock_repository_instance.load_forecast.call_count, 2)
+
+    def test_stage_without_build(self):
+        self.model.force_stage = True
+        self.model.stage(["w"], build=False)
+        self.mock_get_source.assert_not_called()
+        self.mock_environment_instance.create_environment.assert_not_called()
+        self.mock_registry_instance.build_tree.assert_called_once()
+
     def test_init(self):
         # Assertions to check if the components were instantiated correctly
         self.mock_registry_factory.assert_called_once_with(
@@ -324,7 +380,7 @@ class TestTimeDependentModel(TestModel):
         )
         model.get_forecast(tstring, region="region")
         model.repository.load_forecast.assert_called_once_with(
-            tstring, name=self.name, region="region"
+            tstring, name=self.name, region="region", forecast_unit=None
         )
 
     @patch("floatcsep.model.TimeDependentModel.prepare_args")
@@ -334,13 +390,81 @@ class TestTimeDependentModel(TestModel):
         prep_args_mock.return_value = None
         preps_extra_mock.return_value = None
         self.model.registry.forecast_exists.return_value = False
-        self.model.create_forecast(tstring, force=True)
+        fc, env = self.outputs(self.mock_environment_instance)
+        fc.write_text("old")
+        self.model.resources = {"cpus": 2, "memory": "4g"}
+        record = self.model.create_forecast(tstring, force=True)
+        self.assertEqual(record["exit_code"], 0)
+        self.assertIn("n_input", record)
+        self.assertEqual(fc.read_text(), "new")
 
-        self.mock_environment_instance.run_command.assert_called_once_with(
-            command=f"{self.func}",
+        env.run_command.assert_called_once_with(
+            command=f"{self.func} /path/to/args_file.txt",
             input_volume=Path("input"),
             run_label=f"{self.name}_{tstring}",
-            forecast_volume="forecasts",
+            forecast_volume=fc.parent,
+            mem_limit="4g",
+            cpus=2,
+            log_file=Path(fc.parent, "logs", "fc.log"),
+        )
+        self.assertNotIn("force", prep_args_mock.call_args.kwargs)
+
+    @patch("floatcsep.model.TimeDependentModel.prepare_args")
+    @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
+    def test_create_forecast_without_output_raises(self, preps_extra_mock, prep_args_mock):
+        self.model.registry.forecast_exists.return_value = False
+        fc, env = self.outputs(self.mock_environment_instance)
+        env.run_command.side_effect = None
+        with self.assertRaisesRegex(FileNotFoundError, "wrote no forecast"):
+            self.model.create_forecast("2020-01-01_2020-12-31", force=True)
+
+    def outputs(self, env):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        fc = Path(tmp.name, "fc.csv")
+        self.mock_registry_instance.get_forecast_key.return_value = str(fc)
+        self.mock_registry_instance.get_forecast_dir.return_value = fc.parent
+
+        def run(**kwargs):
+            fc.write_text("new")
+            return {"exit_code": 0}
+
+        env.run_command.side_effect = run
+        return fc, env
+
+    @patch("floatcsep.model.TimeDependentModel.prepare_args")
+    @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
+    def test_create_forecast_quotes_args_path(self, preps_extra_mock, prep_args_mock):
+        tstring = "2020-01-01_2020-12-31"
+        self.model.registry.forecast_exists.return_value = False
+        self.mock_registry_instance.get_args_key.return_value = "/run/input/Poisson Mock/args.txt"
+        self.outputs(self.mock_environment_instance)
+        self.model.create_forecast(tstring, force=True)
+
+        command = self.mock_environment_instance.run_command.call_args.kwargs["command"]
+        self.assertEqual(command, f"{self.func} '/run/input/Poisson Mock/args.txt'")
+
+    @patch("floatcsep.model.TimeDependentModel.prepare_args")
+    @patch("floatcsep.model.TimeDependentModel.prepare_extra_input")
+    def test_create_forecast_docker(self, preps_extra_mock, prep_args_mock):
+        from floatcsep.infrastructure.environments import DockerManager
+
+        tstring = "2020-01-01_2020-12-31"
+        staged = Path("results", tstring, "input", self.name)
+        self.model.environment = MagicMock(spec=DockerManager)
+        self.model.registry.forecast_exists.return_value = False
+        self.mock_registry_instance.get_input_dir.return_value = staged
+        fc, env = self.outputs(self.model.environment)
+        self.model.create_forecast(tstring, force=True)
+
+        env.run_command.assert_called_once_with(
+            command=f"{self.func} /app/input/args_file.txt",
+            input_volume=staged,
+            run_label=f"{self.name}_{tstring}",
+            forecast_volume=fc.parent,
+            mem_limit=None,
+            cpus=None,
+            log_file=Path(fc.parent, "logs", "fc.log"),
         )
 
     @patch("pathlib.Path.exists", return_value=True)

@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 import venv
 from pathlib import Path
@@ -72,7 +73,8 @@ class TestCondaEnvironmentManager(unittest.TestCase):
     @patch("shutil.which", return_value="conda")
     def test_generate_env_name(self, mock_which, mock_run):
         manager = CondaManager("test_base", "/path/to/model")
-        expected_name = "test_base_" + hashlib.md5("/path/to/model".encode()).hexdigest()[:8]
+        dir_hash = hashlib.md5("/path/to/model".encode()).hexdigest()[:8]
+        expected_name = f"test_base_{dir_hash}_{manager.source_hash()[:12]}"
         self.assertEqual(manager.generate_env_name(), expected_name)
 
     #
@@ -91,6 +93,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("subprocess.Popen")
     @patch("subprocess.run")
@@ -109,7 +112,8 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
-    @patch.object(CondaManager, "install_dependencies", return_value=None)  # speed!
+    @patch.object(CondaManager, "remove_stale", return_value=None)
+    @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("yaml.safe_load", return_value={"dependencies": ["python=3.12", "numpy"]})
     @patch("builtins.open", new_callable=mock_open)
     @patch("os.path.exists", side_effect=lambda p: p.endswith("environment.yml"))
@@ -139,6 +143,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
     @patch.object(CondaManager, "detect_python_version", return_value="3.11")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("os.path.exists", return_value=False)
     @patch("subprocess.Popen")
@@ -174,6 +179,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
     @patch.object(CondaManager, "detect_python_version", return_value="3.12")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("yaml.safe_load", return_value={"dependencies": ["numpy"]})
     @patch("builtins.open", new_callable=mock_open)
@@ -207,6 +213,7 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
     @patch.object(CondaManager, "_build_exe", return_value="conda")
     @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch.object(CondaManager, "remove_stale", return_value=None)
     @patch.object(CondaManager, "install_dependencies", return_value=None)
     @patch("subprocess.Popen")
     @patch("subprocess.run")
@@ -260,6 +267,27 @@ class TestCondaEnvironmentManager(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             m.install_dependencies()
+
+    @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch("subprocess.Popen")
+    def test_run_command_splits_args(self, mock_popen, _conda_exe):
+        m = CondaManager("test_base", "/path/to/model")
+        mock_popen.return_value = SimpleNamespace(stdout=iter([]), wait=lambda: 0)
+
+        m.run_command("pymock /tmp/run/input/args.txt")
+
+        called = mock_popen.call_args[0][0]
+        self.assertEqual(called[:5], ["conda", "run", "--live-stream", "-n", m.env_name])
+        self.assertEqual(called[5:], ["pymock", "/tmp/run/input/args.txt"])
+
+    @patch.object(CondaManager, "_conda_exe", return_value="conda")
+    @patch("subprocess.Popen")
+    def test_run_command_fail_raises(self, mock_popen, _conda_exe):
+        m = CondaManager("test_base", "/path/to/model")
+        mock_popen.return_value = SimpleNamespace(stdout=iter(["Traceback\n"]), wait=lambda: 1)
+
+        with self.assertRaises(RuntimeError):
+            m.run_command("pymock")
 
     @patch("shutil.which", return_value="conda")
     @patch("os.path.exists", side_effect=[False, False, True])
@@ -478,6 +506,7 @@ class TestVenvEnvironmentManager(unittest.TestCase):
         mock_popen.assert_called_once_with(
             output_cmd,
             shell=True,
+            cwd=self.manager.model_directory,
             env=unittest.mock.ANY,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -507,9 +536,11 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
     def test_init(self):
         self.assertEqual(self.manager.base_name, "My_Model")
-        self.assertEqual(self.manager.image_tag, "my_model_image")
+        self.assertEqual(
+            self.manager.image_tag, f"my_model:{self.manager.source_hash()[:12]}"
+        )
         self.assertEqual(self.manager.container_name, "my_model_container")
-        self.mock_from_env.assert_called_once()
+        self.mock_from_env.assert_not_called()
         self.assertIs(self.manager.client, self.mock_client)
 
     def test_env_exists_true(self):
@@ -539,6 +570,7 @@ class TestDockerManagerWithSDK(unittest.TestCase):
                 "USER_UID": str(os.getuid()),
                 "USER_GID": str(os.getgid()),
             },
+            labels={DockerManager.HASH_LABEL: self.manager.source_hash()},
             nocache=False,
         )
         infos = [call_args[0][0] for call_args in mock_log.info.call_args_list]
@@ -549,6 +581,47 @@ class TestDockerManagerWithSDK(unittest.TestCase):
         self.manager.create_environment(force=False)
         self.mock_client.images.remove.assert_not_called()
         self.mock_client.api.build.assert_not_called()
+
+    def test_image_tag_unique_per_source(self):
+        other_dir = "/tmp/test_model_other"
+        os.makedirs(other_dir, exist_ok=True)
+        with open(os.path.join(other_dir, "Dockerfile"), "w") as f:
+            f.write("FROM scratch\nCMD run\n")
+        try:
+            same = DockerManager("My Model", self.model_dir)
+            other = DockerManager("My Model", other_dir)
+            self.assertEqual(same.image_tag, self.manager.image_tag)
+            self.assertNotEqual(other.image_tag, self.manager.image_tag)
+        finally:
+            shutil.rmtree(other_dir, ignore_errors=True)
+
+    def test_image_tag_fixed_after_first_use(self):
+        tag = self.manager.image_tag
+        with open(os.path.join(self.model_dir, "run.log"), "w") as f:
+            f.write("written at run time")
+        self.assertEqual(self.manager.image_tag, tag)
+        self.assertNotEqual(DockerManager("My Model", self.model_dir).image_tag, tag)
+
+    def test_image_tag_sanitized(self):
+        m = DockerManager("ETAS (v2)+", self.model_dir)
+        self.assertRegex(m.image_tag, r"^etas__v2:[0-9a-f]{12}$")
+
+    def test_source_hash(self):
+        h = self.manager.source_hash()
+        self.assertEqual(h, self.manager.source_hash())
+        for d in ("input", "forecasts", ".git"):
+            os.makedirs(os.path.join(self.model_dir, d), exist_ok=True)
+            with open(os.path.join(self.model_dir, d, "a.txt"), "w") as f:
+                f.write("runtime")
+        self.assertEqual(h, self.manager.source_hash())
+        os.makedirs(os.path.join(self.model_dir, "src", "input"), exist_ok=True)
+        with open(os.path.join(self.model_dir, "src", "input", "a.py"), "w") as f:
+            f.write("x = 1")
+        h2 = self.manager.source_hash()
+        self.assertNotEqual(h, h2)
+        with open(os.path.join(self.model_dir, "Dockerfile"), "a") as f:
+            f.write("CMD run\n")
+        self.assertNotEqual(h2, self.manager.source_hash())
 
     def test_create_environment_force(self):
         self.manager.env_exists = MagicMock(return_value=True)
@@ -575,33 +648,18 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
     def test_run_command_success(self):
         fake_container = MagicMock()
-        fake_container.logs.return_value = [b"out1\n", b"out2\n"]
+        fake_container.logs.return_value = b"out1\nout2\n"
         fake_container.wait.return_value = {"StatusCode": 0}
         self.mock_client.containers.run.return_value = fake_container
-
-        with patch("floatcsep.environments.log") as mock_log:
-            self.manager.run_command()
-
-        uid, gid = os.getuid(), os.getgid()
-        try:
-            expected_volumes = {
-                Path(self.model_dir, "input"): {"bind": "/app/input", "mode": "rw"},
-                Path(self.model_dir, "forecasts"): {"bind": "/app/forecasts", "mode": "rw"},
-            }
-            self.mock_client.containers.run.assert_called_once_with(
-                self.manager.image_tag,
-                remove=False,
-                volumes=expected_volumes,
-                detach=True,
-                user=f"{uid}:{gid}",
-            )
-            fake_container.logs.assert_called_once_with(stream=True)
-            fake_container.wait.assert_called_once()
-
-            info_msgs = [args[0] for args, _ in mock_log.info.call_args_list]
-            self.assertTrue(any("out1" in m for m in info_msgs))
-        except Exception as msg:
-            print("MacOS, skipped test")
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp, "logs", "fc.log")
+            record = self.manager.run_command(log_file=log_file, cpus=2, mem_limit="1g")
+            self.assertEqual(log_file.read_text(), "out1\nout2\n")
+        kwargs = self.mock_client.containers.run.call_args.kwargs
+        self.assertEqual((kwargs["nano_cpus"], kwargs["mem_limit"]), (2 * 10**9, "1g"))
+        self.assertEqual(record["exit_code"], 0)
+        self.assertEqual(record["image"], self.manager.image_tag)
+        fake_container.remove.assert_called_once()
 
     def test_run_command_failure(self):
         fake_container = MagicMock()
@@ -609,8 +667,21 @@ class TestDockerManagerWithSDK(unittest.TestCase):
         fake_container.wait.return_value = {"StatusCode": 5}
         self.mock_client.containers.run.return_value = fake_container
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "error message"):
             self.manager.run_command()
+
+    def test_run_command_overrides_entrypoint(self):
+        fake_container = MagicMock()
+        fake_container.wait.return_value = {"StatusCode": 0}
+        self.mock_client.containers.run.return_value = fake_container
+
+        self.manager.run_command("etas-run /app/input/args.json")
+        kwargs = self.mock_client.containers.run.call_args.kwargs
+        self.assertEqual(kwargs["entrypoint"], ["etas-run", "/app/input/args.json"])
+
+        self.mock_client.containers.run.reset_mock()
+        self.manager.run_command()
+        self.assertNotIn("entrypoint", self.mock_client.containers.run.call_args.kwargs)
 
     def test_install_dependencies_noop(self):
         self.manager.install_dependencies()
@@ -618,3 +689,179 @@ class TestDockerManagerWithSDK(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEnvNameSourceHash(unittest.TestCase):
+
+    def setUp(self):
+        self.model_dir = tempfile.mkdtemp()
+        logging.disable(logging.CRITICAL)
+
+    def tearDown(self):
+        shutil.rmtree(self.model_dir, ignore_errors=True)
+        logging.disable(logging.NOTSET)
+
+    def write(self, rel, text="x"):
+        path = Path(self.model_dir, rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def name(self, cls=VenvManager, base="model"):
+        return cls(base, self.model_dir).env_name
+
+    def test_name_has_dir_and_source_hash(self):
+        self.write("setup.cfg", "[options]")
+        m = VenvManager("my model", self.model_dir)
+        dir_hash = hashlib.md5(self.model_dir.encode()).hexdigest()[:8]
+        self.assertEqual(m.env_name, f"my_model_{dir_hash}_{m.source_hash()[:12]}")
+        self.assertEqual(m.env_path, os.path.join(self.model_dir, m.env_name))
+
+    def test_conda_and_venv_names_match(self):
+        self.write("setup.cfg", "[options]")
+        with patch("shutil.which", return_value=None):
+            self.assertEqual(self.name(CondaManager), self.name(VenvManager))
+
+    def test_changed_specs_change_name(self):
+        name = self.name()
+        for f in (
+            "environment.yml",
+            "requirements.txt",
+            "requirements_dev.txt",
+            "setup.py",
+            "setup.cfg",
+            "pyproject.toml",
+        ):
+            self.write(f, "a")
+            self.assertNotEqual(self.name(), name, f)
+            name = self.name()
+            self.write(f, "b")
+            self.assertNotEqual(self.name(), name, f)
+            name = self.name()
+
+    def test_name_computed_after_source_is_fetched(self):
+        m = VenvManager("model", self.model_dir)
+        empty = VenvManager("model", self.model_dir).env_name
+        self.write("pyproject.toml", "[project]")
+        self.assertNotEqual(m.env_name, empty)
+        self.write("pyproject.toml", "[project]\nname = 'x'")
+        self.assertNotEqual(m.env_name, self.name())
+
+    def test_code_and_run_files_keep_name(self):
+        self.write("setup.cfg", "[options]")
+        name = self.name()
+        self.write("run.py", "print(1)")
+        self.write("pkg/__init__.py")
+        self.write("pkg/setup.cfg")
+        self.write("input/args.txt")
+        self.write("forecasts/f.csv")
+        self.write("store/params.json")
+        self.write("pkg.egg-info/PKG-INFO")
+        self.write(f"{name}/pyvenv.cfg")
+        self.assertEqual(self.name(), name)
+
+    def test_docker_hashes_whole_folder(self):
+        with patch("docker.from_env"):
+            def h():
+                return DockerManager("model", self.model_dir).source_hash()
+
+            self.write("Dockerfile", "FROM scratch")
+            self.write("pkg/__init__.py")
+            ref = h()
+            self.write("input/args.txt")
+            self.write("forecasts/f.csv")
+            self.write(".git/HEAD")
+            self.write("pkg/__pycache__/a.pyc")
+            self.write("pkg.egg-info/PKG-INFO")
+            self.write("venv/pyvenv.cfg")
+            self.write("venv/bin/python")
+            self.assertEqual(h(), ref)
+            self.write("run.py", "print(1)")
+            self.assertNotEqual(h(), ref)
+            ref = h()
+            self.write("pkg/input/a.py")
+            self.assertNotEqual(h(), ref)
+
+    def test_is_stale(self):
+        m = VenvManager("pymock", self.model_dir)
+        other = VenvManager("pymock_slow", self.model_dir)
+        self.assertFalse(m.is_stale(m.env_name))
+        self.assertTrue(m.is_stale(m.env_prefix))
+        self.assertTrue(m.is_stale(f"{m.env_prefix}_0123456789ab"))
+        self.assertFalse(m.is_stale(f"{m.env_prefix}_0123456789ab_x"))
+        self.assertFalse(m.is_stale(f"{m.env_prefix}_0123"))
+        self.assertFalse(m.is_stale(other.env_prefix))
+        self.assertFalse(m.is_stale(other.env_name))
+        self.assertFalse(m.is_stale("pymock"))
+
+    @patch("subprocess.run")
+    def test_conda_remove_stale(self, mock_run):
+        with patch("shutil.which", return_value="/bin/conda"):
+            m = CondaManager("model", self.model_dir)
+        keep = [m.env_name, "floatcsep", "other_" + m.env_prefix.split("_")[1]]
+        stale = [m.env_prefix, f"{m.env_prefix}_0123456789ab"]
+        envs = [f"/x/envs/{n}" for n in keep + stale]
+        mock_run.return_value = SimpleNamespace(
+            stdout=json.dumps({"envs": envs}), stderr="", returncode=0
+        )
+        with patch("shutil.which", return_value="/bin/conda"):
+            m.remove_stale()
+        removed = [c.args[0][4] for c in mock_run.call_args_list if "remove" in c.args[0]]
+        self.assertEqual(removed, stale)
+
+    @patch("subprocess.run")
+    def test_conda_remove_stale_list_fails(self, mock_run):
+        with patch("shutil.which", return_value="/bin/conda"):
+            m = CondaManager("model", self.model_dir)
+            mock_run.return_value = SimpleNamespace(stdout="", stderr="err", returncode=1)
+            m.remove_stale()
+        self.assertEqual(mock_run.call_count, 1)
+
+    def test_venv_remove_stale(self):
+        m = VenvManager("model", self.model_dir)
+        self.write("run.py")
+        self.write("setup.cfg", "[options]")
+        name = m.env_name
+        old = f"{m.env_prefix}_0123456789ab"
+        for d in (name, m.env_prefix, old):
+            self.write(f"{d}/pyvenv.cfg")
+        self.write(f"{m.env_prefix}_fedcba987654/data.txt")
+        m.remove_stale()
+        left = sorted(p.name for p in Path(self.model_dir).iterdir())
+        self.assertEqual(
+            left, sorted([name, f"{m.env_prefix}_fedcba987654", "run.py", "setup.cfg"])
+        )
+
+
+class TestStream(unittest.TestCase):
+
+    def proc(self, rc):
+        p = MagicMock()
+        p.stdout = iter(["a\n", "b\n"])
+        p.wait.return_value = rc
+        return p
+
+    def test_log_and_record(self):
+        from floatcsep.infrastructure.environments import stream
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp, "m.log")
+            rec = stream(self.proc(0), "m", "run", log_file, env="e")
+            self.assertEqual(log_file.read_text(), "a\nb\n")
+        self.assertEqual((rec["env"], rec["exit_code"]), ("e", 0))
+
+    def test_failure_has_tail(self):
+        from floatcsep.infrastructure.environments import stream
+
+        with self.assertRaisesRegex(RuntimeError, "exit code 2: run\na\nb"):
+            stream(self.proc(2), "m", "run")
+
+
+class TestDockerLazyClient(unittest.TestCase):
+
+    @patch("docker.from_env")
+    def test_no_daemon_needed_to_construct(self, mock_from_env):
+        from floatcsep.infrastructure.environments import DockerManager
+
+        m = DockerManager("model", "/tmp/nowhere")
+        mock_from_env.assert_not_called()
+        self.assertIs(m.client, mock_from_env.return_value)

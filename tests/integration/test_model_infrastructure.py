@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import os.path
 
 from datetime import datetime
@@ -8,6 +9,7 @@ import numpy.testing
 import csep.core.regions
 from csep.core.forecasts import GriddedForecast
 
+from floatcsep.experiment import execute
 from floatcsep.infrastructure.engine import TaskGraph, Task
 from floatcsep.model import TimeIndependentModel, TimeDependentModel
 from floatcsep.utils.helpers import timewindow2str
@@ -41,8 +43,10 @@ class TestModelRegistryIntegration(TestCase):
 
     def test_time_independent_model_get_forecast(self):
         tstring = "2023-01-01_2023-01-02"
-        self.time_independent_model.repository.forecasts[tstring] = "forecast"
-        forecast = self.time_independent_model.get_forecast(tstring)
+        with patch.object(
+            self.time_independent_model.repository, "load_forecast", return_value="forecast"
+        ):
+            forecast = self.time_independent_model.get_forecast(tstring)
         self.assertEqual(forecast, "forecast")
 
     def test_time_independent_model_get_forecast_real(self):
@@ -150,7 +154,9 @@ def test_time_independent_model_with_engine_taskgraph(monkeypatch):
     monkeypatch.setattr(m, "create_forecast", _fake_create_forecast)
 
     g = TaskGraph()
-    g.add(Task(m, "create_forecast", tstring="2023-01-01_2023-01-02", force=True))
-    g.run()
+    w = "2023-01-01_2023-01-02"
+    g.add(Task("forecast", m.name, w, kwargs={"force": True}))
+    exp = SimpleNamespace(get_model=lambda name: m)
+    g.run(lambda task: execute(exp, task))
 
     assert ("2023-01-01_2023-01-02", True) in calls

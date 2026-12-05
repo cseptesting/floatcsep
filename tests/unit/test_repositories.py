@@ -2,14 +2,17 @@ import datetime
 import json
 import os
 import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch, PropertyMock, mock_open
 
 import numpy
 from csep.core.catalogs import CSEPCatalog
 from csep.core.forecasts import GriddedForecast
+from csep.models import EvaluationResult
 from csep.utils.time_utils import datetime_to_utc_epoch
 
+from floatcsep.space import TestingSpace
 from floatcsep.utils.helpers import read_time_cfg, read_region_cfg, read_input_cfg
 
 from floatcsep.utils.file_io import GriddedForecastParsers
@@ -133,22 +136,34 @@ class TestGriddedForecastRepository(unittest.TestCase):
             self.assertEqual(mock_method.call_count, 2)
 
     @patch.object(GriddedForecastParsers, "hdf5")
-    def test_get_or_load_forecast(self, mock_parser):
-        mock_parser.return_value = ("rates", "region", "mags")
-        repo = GriddedForecastRepository(self.registry, lazy_load=False)
-        with patch.object(
-            repo, "_load_single_forecast", return_value="forecatta"
-        ) as mock_method:
-            # Test when forecast is not in memory
-            forecast = repo._get_or_load_forecast("2023-01-01_2023-01-02", "test_name", 1)
-            self.assertEqual(forecast, "forecatta")
-            mock_method.assert_called_once_with("2023-01-01_2023-01-02", 1, "test_name")
-            self.assertIn("2023-01-01_2023-01-02", repo.forecasts)
+    def test_parse_cache(self, mock_parser):
+        mock_parser.side_effect = lambda path: (path, "region", "mags")
+        repo = GriddedForecastRepository(self.registry, cache_size=2)
+        self.registry.fmt = "hdf5"
+        repo._parse("a")
+        repo._parse("a")
+        self.assertEqual(mock_parser.call_count, 1)
+        repo._parse("b")
+        repo._parse("c")
+        self.assertEqual(list(repo.forecasts), ["b", "c"])
+        repo._parse("a")
+        self.assertEqual(mock_parser.call_count, 4)
 
-            # Test when forecast is in memory
-            forecast = repo._get_or_load_forecast("2023-01-01_2023-01-02", "test_name", 1)
-            self.assertEqual(forecast, "forecatta")
-            mock_method.assert_called_once()  # Should not be called again
+    def test_reader_hook(self):
+        reader = MagicMock(return_value=("rates", "region", "mags"))
+        repo = GriddedForecastRepository(self.registry, reader=reader)
+        self.assertEqual(repo._parse("a"), ("rates", "region", "mags"))
+        reader.assert_called_once_with("a")
+
+    @patch.object(GriddedForecastParsers, "hdf5")
+    def test_lazy_load_no_cache(self, mock_parser):
+        mock_parser.return_value = ("rates", "region", "mags")
+        self.registry.fmt = "hdf5"
+        repo = GriddedForecastRepository(self.registry, lazy_load=True)
+        repo._parse("a")
+        repo._parse("a")
+        self.assertEqual(mock_parser.call_count, 2)
+        self.assertEqual(len(repo.forecasts), 0)
 
     @patch.object(GriddedForecast, "__init__", return_value=None)
     @patch.object(GriddedForecast, "event_count", new_callable=PropertyMock)
@@ -174,24 +189,21 @@ class TestGriddedForecastRepository(unittest.TestCase):
                 end_time=datetime.datetime(2024, 1, 1),
             )
 
+    @patch.object(GriddedForecast, "__init__", return_value=None)
+    @patch.object(GriddedForecast, "event_count", new_callable=PropertyMock)
+    @patch.object(GriddedForecast, "scale")
     @patch.object(GriddedForecastParsers, "hdf5")
-    def test_lazy_load_behavior(self, mock_parser):
+    def test_load_single_forecast_window_counts(
+        self, mock_parser, mock_scale, mock_count, mock_init
+    ):
+        mock_count.return_value = 2
         mock_parser.return_value = ("rates", "region", "mags")
-        # Test lazy_load behavior
         repo = GriddedForecastRepository(self.registry, lazy_load=False)
-        with patch.object(
-            repo, "_load_single_forecast", return_value="forecatto"
-        ) as mock_method:
-            # Load forecast and check if it is stored
-            forecast = repo.load_forecast("2023-01-01_2023-01-02")
-            self.assertEqual(forecast, "forecatto")
-            self.assertIn("2023-01-01_2023-01-02", repo.forecasts)
-
-            # Change to lazy_load=True and check if forecast is not stored
-            repo.lazy_load = True
-            forecast = repo.load_forecast("2023-01-02_2023-01-03")
-            self.assertEqual(forecast, "forecatto")
-            self.assertNotIn("2023-01-02_2023-01-03", repo.forecasts)
+        mock_scale.return_value = GriddedForecast()
+        repo._load_single_forecast("2023-01-01_2023-01-02", None, "axe")
+        mock_scale.assert_not_called()
+        repo._load_single_forecast("2023-01-01_2023-01-02", 1, "axe")
+        mock_scale.assert_called_once()
 
     @patch("floatcsep.infrastructure.registries.ModelFileRegistry")
     def test_equal(self, MockModelFileRegistry):
@@ -236,13 +248,19 @@ class TestResultsRepository(unittest.TestCase):
         results = self.results_repo.load_results("test", "window", ["model1", "model2"])
         self.assertEqual(results, ["mocked_result", "mocked_result"])
 
-    @patch("json.dump")
-    @patch("builtins.open", new_callable=unittest.mock.mock_open)
-    def test_write_result(self, mock_open, mock_json_dump):
-        mock_result = MagicMock()
-        self.results_repo.write_result(mock_result, "test", "model", "window")
-        mock_open.assert_called_once()
-        mock_json_dump.assert_called_once()
+    def test_write_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "result.json")
+            self.results_repo.registry.get_result_key.return_value = path
+            result = EvaluationResult(
+                name="t", test_distribution="normal", observed_statistic=numpy.bool_(True)
+            )
+            self.results_repo.write_result(result, "test", "model", "window")
+            with open(path) as f:
+                written = json.load(f)
+            self.assertEqual(written["test_distribution"], [])
+            self.assertIs(written["observed_statistic"], True)
+            self.assertFalse(os.path.exists(path + ".tmp"))
 
 
 class TestCatalogRepository(unittest.TestCase):
@@ -258,13 +276,50 @@ class TestCatalogRepository(unittest.TestCase):
 
     @patch("floatcsep.infrastructure.repositories.isfile", return_value=True)
     @patch("csep.load_catalog", return_value="csep catalog")
-    def test_set_catalog(self, mock_reader, mock_isfile):
+    def test_set_catalog_is_lazy(self, mock_reader, mock_isfile):
         self.mock_registry.rel.return_value = "catalog_path"
-
         self.catalog_repo.set_main_catalog("catalog_path", {}, {})
-
         self.assertEqual(self.catalog_repo.cat_path, "catalog_path")
-        self.assertEqual(self.catalog_repo._catalog, "csep catalog")
+        mock_reader.assert_not_called()
+        self.assertEqual(self.catalog_repo.catalog, "csep catalog")
+
+    def test_catalog_modes(self):
+        calls, events = [], [(b"1", 0, 1.0, 1.0, 1.0, 4.0)]
+        dtype = CSEPCatalog.dtype
+
+        def query(catalog_id=None, **bounds):
+            calls.append(1)
+            return CSEPCatalog(data=numpy.array(events, dtype=dtype), catalog_id=catalog_id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = MagicMock()
+            registry.abs.side_effect = lambda *p: os.path.join(tmp, *[str(i) for i in p if i])
+            registry.rel.side_effect = lambda p: p
+            registry.run_dir = os.path.join(tmp, "results")
+            with patch.object(CatalogRepository, "query_bounds", return_value={}):
+                fixed = CatalogRepository(registry)
+                fixed.set_main_catalog({"source": query}, {}, {})
+                self.assertEqual(calls, [])
+                fixed.load(), fixed.update(), fixed.load()
+                self.assertEqual((len(calls), fixed.coverage), (1, None))
+
+                calls.clear()
+                inc = CatalogRepository(registry)
+                inc.set_main_catalog({"source": query, "mode": "incremental"}, {}, {})
+                self.assertTrue(inc.update())
+                self.assertFalse(inc.update())
+                self.assertIsNotNone(inc.coverage)
+                events.append((b"2", 1, 1.0, 1.0, 1.0, 5.0))
+                with patch("floatcsep.infrastructure.repositories.datetime") as dt:
+                    dt.datetime.now.return_value = datetime.datetime(2030, 1, 1)
+                    dt.datetime.strptime = datetime.datetime.strptime
+                    dt.timezone = datetime.timezone
+                    self.assertTrue(inc.update())
+                self.assertEqual(inc.coverage, datetime.datetime(2030, 1, 1))
+                self.assertEqual(len(inc.snapshots()), 2)
+                again = CatalogRepository(registry)
+                again.set_main_catalog({"source": query, "mode": "incremental"}, {}, {})
+                self.assertEqual(again.catalog.get_number_of_events(), 2)
 
 
 class TestCatalogFiltering(unittest.TestCase):
@@ -335,6 +390,7 @@ class TestCatalogFiltering(unittest.TestCase):
         repo = CatalogRepository(self.registry)
         repo.time_config = self.time_config
         repo.region_config = self.region_config
+        repo.space = TestingSpace.from_config(self.region_config)
         repo.input_config = read_input_cfg(input_config, self.region_config)
         repo._catalog = self.catalog
         return repo

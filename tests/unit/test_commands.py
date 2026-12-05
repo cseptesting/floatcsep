@@ -77,8 +77,8 @@ class TestMainModule(unittest.TestCase):
 
         # Verify the calls to the Experiment class methods
         mock_experiment.from_yml.assert_called_once_with(config_yml="dummy_config")
-        mock_exp_instance.stage_models.assert_called_once()
-        mock_exp_instance.set_tasks.assert_called_once()
+        mock_exp_instance.stage_models.assert_called_once_with(build=False)
+        mock_exp_instance.set_tree.assert_called_once()
 
         # Verify that plotting and report generation functions were called
         mock_plot_catalogs.assert_called_once_with(experiment=mock_exp_instance)
@@ -111,8 +111,8 @@ class TestMainModule(unittest.TestCase):
         mock_experiment.from_yml.assert_any_call(
             mock_reproduced_exp.original_config, run_dir=mock_reproduced_exp.original_run_dir
         )
-        mock_original_exp.stage_models.assert_called_once()
-        mock_original_exp.set_tasks.assert_called_once()
+        mock_original_exp.stage_models.assert_called_once_with(build=False)
+        mock_original_exp.set_tree.assert_called_once()
 
         # Verify comparison and reproducibility report calls
         mock_exp_comparison.assert_called_once_with(mock_original_exp, mock_reproduced_exp)

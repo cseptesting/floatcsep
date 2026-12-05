@@ -54,13 +54,8 @@ class TestModelFromFile(TestCase):
     def run_forecast_test(self, name, fname, start, end, expected_sum):
         model = self.init_model(name=name, path=fname)
         model.stage([[start, end]])
-        model.get_forecast(timewindow2str([start, end]))
-        numpy.testing.assert_almost_equal(
-            expected_sum,
-            model.repository.forecasts[
-                f"{start.strftime('%Y-%m-%d')}_{end.strftime('%Y-%m-%d')}"
-            ].data.sum(),
-        )
+        forecast = model.get_forecast(timewindow2str([start, end]))
+        numpy.testing.assert_almost_equal(expected_sum, forecast.data.sum())
 
     def test_forecast_ti_from_csv(self):
         """Parses forecast from csv file"""
@@ -164,47 +159,48 @@ class TestModelFromZenodo(TestCase):
     def init_model(name, model_path, **kwargs):
         return TimeIndependentModel(name=name, model_path=model_path, **kwargs)
 
-    @unittest.skipUnless(has_internet(), "Skipping Zenodo integration: no internet")
+    @unittest.skipUnless(
+        os.environ.get("FLOATCSEP_ONLINE") == "1", "Live Zenodo test: set FLOATCSEP_ONLINE=1"
+    )
     @patch.object(ModelFileRegistry, "build_tree", return_value=None)
     def test_zenodo(self, _mock_buildtree):
-        try:
-            name = "mock_zenodo"
-            filename_ = "dummy.txt"
+        name = "mock_zenodo"
+        filename_ = "dummy.txt"
 
-            dir_ = os.path.join(tempfile.gettempdir(), "mock_zenodo_ti")
-            if os.path.isdir(dir_):
-                shutil.rmtree(dir_)
-            os.makedirs(dir_, exist_ok=True)
-            path_ = os.path.join(dir_, filename_)
+        dir_ = os.path.join(tempfile.gettempdir(), "mock_zenodo_ti")
+        if os.path.isdir(dir_):
+            shutil.rmtree(dir_)
+        os.makedirs(dir_, exist_ok=True)
+        path_ = os.path.join(dir_, filename_)
 
-            zenodo_id = 13117711
+        zenodo_id = 13117711
 
-            model_a = self.init_model(name=name, model_path=path_, zenodo_id=zenodo_id)
-            model_a.stage()
+        model_a = self.init_model(name=name, model_path=path_, zenodo_id=zenodo_id)
+        model_a.stage()
 
-            dir_art = os.path.join(self._path, "../artifacts", "models", "zenodo_test")
-            path_b = os.path.join(dir_art, filename_)
-            model_b = self.init_model(name=name, model_path=path_b, zenodo_id=zenodo_id)
-            model_b.stage()
+        dir_art = os.path.join(self._path, "../artifacts", "models", "zenodo_test")
+        path_b = os.path.join(dir_art, filename_)
+        model_b = self.init_model(name=name, model_path=path_b, zenodo_id=zenodo_id)
+        model_b.stage()
 
-            self.assertEqual(
-                os.path.basename(model_a.registry.get_attr("path")),
-                os.path.basename(model_b.registry.get_attr("path")),
+        self.assertEqual(
+            os.path.basename(model_a.registry.get_attr("path")),
+            os.path.basename(model_b.registry.get_attr("path")),
+        )
+        self.assertEqual(model_a.name, model_b.name)
+        self.assertTrue(
+            filecmp.cmp(
+                model_a.registry.get_attr("path"),
+                model_b.registry.get_attr("path"),
+                shallow=False,
             )
-            self.assertEqual(model_a.name, model_b.name)
-            self.assertTrue(
-                filecmp.cmp(
-                    model_a.registry.get_attr("path"),
-                    model_b.registry.get_attr("path"),
-                    shallow=False,
-                )
-            )
+        )
 
-            shutil.rmtree(dir_, ignore_errors=True)
-        except Exception as e:
-            self.skipTest(f"Skipping Zenodo test: {e!r}")
+        shutil.rmtree(dir_, ignore_errors=True)
 
-    @unittest.skipUnless(has_internet(), "Skipping Zenodo integration: no internet")
+    @unittest.skipUnless(
+        os.environ.get("FLOATCSEP_ONLINE") == "1", "Live Zenodo test: set FLOATCSEP_ONLINE=1"
+    )
     def test_zenodo_fail(self):
         name = "mock_zenodo"
         filename_ = "model_notreal.csv"

@@ -1,10 +1,14 @@
 # python libraries
 import copy
 import functools
+import hashlib
+import importlib
 import logging
 import os
 import re
-from datetime import datetime, date
+import subprocess
+from pathlib import Path
+from datetime import datetime, date, time
 from typing import Union, Mapping, Sequence, Any, Optional
 
 import matplotlib
@@ -20,6 +24,8 @@ from matplotlib.lines import Line2D
 
 # pyCSEP libraries
 import csep.core
+import csep.core.binomial_evaluations
+import csep.core.brier_evaluations
 import csep.utils
 from csep.core.catalogs import CSEPCatalog
 from csep.core.exceptions import CSEPCatalogException
@@ -70,9 +76,13 @@ def parse_csep_func(func):
         return func
     elif func is None:
         return func
+    elif ":" in func:
+        module, name = func.split(":", 1)
+        return recgetattr(importlib.import_module(module), name)
     else:
         _target_modules = [
             csep,
+            csep.core,
             csep.utils,
             csep.plots,
             csep.core.regions,
@@ -91,6 +101,89 @@ def parse_csep_func(func):
             f"Evaluation/Plot/Region function {func} has not yet been"
             f" implemented in floatcsep or pycsep"
         )
+
+
+def parse_bytes(value) -> int:
+    """Memory size as bytes, from a number or a string such as ``512m`` or ``4g``."""
+    if value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    units = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30, "t": 1 << 40}
+    v = str(value).strip().lower().rstrip("b")
+    if v and v[-1] in units:
+        return int(float(v[:-1]) * units[v[-1]])
+    return int(float(v))
+
+
+def task_seed(seed: int, key: Sequence) -> int:
+    """
+    Seed of one task, derived from a base seed and the task key, so every task gets its own
+    stream of random numbers that does not depend on the order or the process the tasks run in.
+
+    Returns:
+        An integer in ``[0, 2**32)``, valid for ``numpy.random.seed`` and ``default_rng``.
+    """
+    blob = f"{seed}|" + "|".join("" if k is None else str(k) for k in key)
+    return int(hashlib.sha256(blob.encode()).hexdigest()[:8], 16)
+
+
+def dir_hash(root: Union[str, Path], skip: Sequence[str] = ("input", "forecasts")) -> str:
+    """
+    MD5 of the files (paths and contents) of a folder, skipping the top-level folders in
+    ``skip`` and, at any level, hidden folders, ``__pycache__``, ``*.egg-info`` and virtual
+    environments.
+    """
+    root = Path(root)
+    md5 = hashlib.md5()
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = sorted(
+            d
+            for d in dirs
+            if not (Path(dirpath) == root and d in skip)
+            and not d.startswith(".")
+            and d != "__pycache__"
+            and not d.endswith(".egg-info")
+            and not Path(dirpath, d, "pyvenv.cfg").exists()
+        )
+        for fn in sorted(files):
+            path = Path(dirpath, fn)
+            if not path.is_file():
+                continue
+            md5.update(path.relative_to(root).as_posix().encode())
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    md5.update(chunk)
+    return md5.hexdigest()
+
+
+def source_version(path: Union[str, Path], skip: Sequence[str] = ("input", "forecasts")) -> str:
+    """
+    Version of a model source folder. Inside a git repository (the model's own or a parent
+    one), the hash of the files git lists as source in the folder: tracked files plus new
+    files that are not ignored, with their contents. So commits of a parent repository and
+    files the model writes and ignores (forecasts, caches) do not count, while uncommitted
+    edits do. The top-level ``input`` and ``forecasts`` folders, written by floatCSEP at run
+    time, are always left out. Outside git, the :func:`dir_hash` of the folder.
+    """
+    path = Path(path)
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(path), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard", "--", "."],
+            capture_output=True,
+            check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError):
+        return f"md5:{dir_hash(path, skip)}"
+    md5 = hashlib.md5()
+    files = [f for f in out.decode().split("\0") if f and f.split("/")[0] not in skip]
+    for rel in sorted(files):
+        f = path / rel
+        if f.is_file():
+            md5.update(rel.encode())
+            md5.update(f.read_bytes())
+    return f"git:{md5.hexdigest()}"
 
 
 def parse_timedelta_string(window, exp_class="ti"):
@@ -236,7 +329,18 @@ def read_region_cfg(region_config, **kwargs):
         A dictionary containing the region attributes of the experiment
     """
     region_config = copy.deepcopy(region_config)
-    _attrs = ["region", "mag_min", "mag_max", "mag_bin", "magnitudes", "depth_min", "depth_max"]
+    _attrs = [
+        "region",
+        "mag_min",
+        "mag_max",
+        "mag_bin",
+        "magnitudes",
+        "last_bin",
+        "depth_min",
+        "depth_max",
+        "mc_map",
+        "mask",
+    ]
     if region_config is None:
         region_config = {}
     region_config.update({i: j for i, j in kwargs.items() if i in _attrs})
@@ -250,7 +354,14 @@ def read_region_cfg(region_config, **kwargs):
         magmax = region_config["mag_max"]
         magbin = region_config["mag_bin"]
         magnitudes = cleaner_range(magmin, magmax, magbin)
+    else:
+        magnitudes = numpy.asarray(magnitudes, dtype=float)
+        region_config.setdefault("mag_min", float(magnitudes[0]))
+        region_config.setdefault("mag_max", float(magnitudes[-1]))
 
+    for key in ("mc_map", "mask"):
+        if region_config.get(key):
+            region_config[key] = os.path.join(kwargs.get("path", ""), region_config[key])
     region, region_file = parse_region(
         region_config.get("region", None), magnitudes, kwargs.get("path", "")
     )
@@ -322,7 +433,9 @@ def read_input_cfg(input_config, region_config=None, **kwargs):
 def timewindow2str(datetimes: Sequence) -> Union[str, list[str]]:
     """
     Converts a time window (list/tuple of datetimes) to a string that represents it.  Can be a
-    single timewindow or a list of time windows.
+    single timewindow or a list of time windows. Windows that start at midnight are written as
+    dates (``2020-01-01_2020-01-02``), as always; windows that start at another hour are
+    written with their time (``2020-01-01T120000_2020-01-02T120000``).
 
     Args:
         datetimes: A sequence (of sequences) of datetimes, representing a list of time_windows
@@ -330,11 +443,17 @@ def timewindow2str(datetimes: Sequence) -> Union[str, list[str]]:
     Returns:
         A sequence of strings for each time window
     """
+
+    def fmt(window):
+        if window[0].time() == time(0):
+            return "_".join(j.date().isoformat() for j in window)
+        return "_".join(j.strftime("%Y-%m-%dT%H%M%S") for j in window)
+
     if all(isinstance(i, datetime) for i in datetimes):
-        return "_".join([j.date().isoformat() for j in datetimes])
+        return fmt(datetimes)
 
     elif all(isinstance(i, (list, tuple)) for i in datetimes):
-        return ["_".join([j.date().isoformat() for j in i]) for i in datetimes]
+        return [fmt(i) for i in datetimes]
 
 
 def str2timewindow(
@@ -350,16 +469,18 @@ def str2timewindow(
     Returns:
         A list (of list) containing the pair of datetimes objects
     """
+
+    def parse(s):
+        if "T" in s and ":" not in s:
+            return datetime.strptime(s, "%Y-%m-%dT%H%M%S")
+        return datetime.fromisoformat(s)
+
     if isinstance(tw_string, str):
-        start_date, end_date = [datetime.fromisoformat(i) for i in tw_string.split("_")]
+        start_date, end_date = [parse(i) for i in tw_string.split("_")]
         return start_date, end_date
 
     elif isinstance(tw_string, (list, tuple)):
-        datetimes = []
-        for twstr in tw_string:
-            start_date, end_date = [datetime.fromisoformat(i) for i in twstr.split("_")]
-            datetimes.append([start_date, end_date])
-        return datetimes
+        return [[parse(i) for i in twstr.split("_")] for twstr in tw_string]
 
 
 def time_windows_ti(

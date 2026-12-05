@@ -1,0 +1,22 @@
+{
+    "name": "Paired T-Test",
+    "sim_name": [
+        "TEAM@N10L11",
+        "TEAM@N10L11"
+    ],
+    "obs_name": "gCMT",
+    "obs_catalog_repr": "",
+    "quantile": [
+        NaN,
+        1.98793420623902,
+        0.05
+    ],
+    "observed_statistic": 0.0,
+    "test_distribution": [
+        0.0,
+        0.0
+    ],
+    "status": "normal",
+    "min_mw": 5.95,
+    "type": "EvaluationResult"
+}

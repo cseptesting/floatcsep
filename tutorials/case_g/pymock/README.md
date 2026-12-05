@@ -6,31 +6,27 @@ the models competing in the Earthquake Forecasting
 Experiment for Italy.
 
 The model's formulation is the simplest possible, but still capturing the code
-complexity arisen from time-dependency.
-In simple terms, the model returns a Poisson forecast, with mean rate equal to the
-sum of a background rate, plus the rate from the previous time step (e.g.
-previous day).
+complexity arisen from time-dependency. The number of events above $`m_{\mathrm{min}}`$ in a
+forecast window is the sum of two terms:
 
-Formally, the model follows a non-homogeneous Poisson process, where the mean
-rate of events larger than a threshold magnitude
-$`m_0`$ is:
+- **Background**: the long-term rate of the training catalog above the completeness
+  magnitude `mag_compl`, scaled to `mag_min` with a Gutenberg-Richter law with $`b=1`$.
+  The catalog is not declustered.
+- **Recent seismicity**: the rate of the last `lookback_days` (by default, the window
+  length) above `mag_min`, or above `mag_compl` scaled to `mag_min` if
+  `apply_mc_to_lambda = True`.
 
-```math
-\mu(\boldsymbol{x},t, m>m_0) = \hat{\mu}(\boldsymbol{x},m>m_0) + \frac{\displaystyle\int_{t-h}^{t}\lambda(\boldsymbol{x}, \tau, m>m_0)\,\mathrm{d}\tau}{h}
-```
+With `distribution = poisson` both counts are Poisson. With `distribution = negbinom` the
+background count follows a negative binomial with the mean and variance of the past
+window counts above `mag_min`, and the recent count uses the same variance-to-mean ratio.
 
-where $`\hat{\mu}(\boldsymbol{x}, m>m_0)`$ is the total background rate (
-homogeneous in space) derived from the complete training catalog. The
-second term of the right side is the average of the rate $`\lambda`$ obtained
-from the previous time window of length
-$`h`$ (e.g.
-1-day).
+Each event takes the epicentre and depth of an event drawn at random from the past catalog
+(background) or from the recent window (recent seismicity), so the spatial distribution
+follows past seismicity. Times are uniform within the window. Magnitudes are drawn from a
+truncated GR with $`b=1`$ between `mag_min` and 8.0, in 0.1 steps.
 
-Stochastic catalogs are drawn from a homogeneous Poisson process, with
-$`\mu(\boldsymbol{x},t, m>m_0)`$, for a given
-time window. Magnitude marks are obtained from a Double-Truncated-GR, with an
-user-given $`m_{\mathrm{min}}`$ (e.g. 4.0 in the official Italy Experiment)
-, and set values of $`b=1`$ and $`m_{\mathrm{max}}=8.0`$.
+The input catalog must contain events down to `mag_compl`, otherwise the model stops with
+an error. All parameters are set in `input/args.txt`.
 
 ## Installation
 
@@ -39,67 +35,34 @@ user-given $`m_{\mathrm{min}}`$ (e.g. 4.0 in the official Italy Experiment)
 Install and run using a python venv. In the repository main folder, run:
 
 ```
-python -m venv venv
+python3 -m venv venv
 source venv/bin/activate
 pip install -e .
 ```
 
 From here, the model can be run as
 ```
-python run.py input/args.txt
+pymock input/args.txt forecasts
 ```
 
-`args.txt` is the file where the arguments (dates, seed, mag_min) are set.
+`args.txt` is the file where the arguments (dates, seed, mag_min, etc.) are set, and
+`forecasts` the folder where the forecast is written. They default to the repository's
+`input/args.txt` and to `forecasts/` in the working directory.
 
-To deactivate/reactivate the environment, type `deactivate`,
-or `source venv/bin/activate` respectively. (
-See `setup.cfg` and the setup arguments found therein)
-Once the code is working in a `python` virtual environment, we suggest the use
-of Docker, as described in the following
-section:
+### Docker
 
-### Docker build
-
-Build the docker container:
+Build the image:
 
 ```
-docker build \
---build-arg USERNAME=$USER \
---build-arg USER_UID=$(id -u) \
---build-arg USER_GID=$(id -g) \
---no-cache \
--t model_pymock .
+docker build -t pymock .
 ```
 
-This grants Docker Container's read/write permissions to the current local
-user, along with the instructions
-in `Dockerfile`
-
-## Model structure
-
-## Running the model
-
-There are several ways to run the model, for which here a couple are shown. The
-final choice is left to the modeler
-criteria. We suggest running the model as a binary with arguments passed from the terminal.
-
-### Run in Docker, using python and an args.txt file
-
-Runs python from the docker image, the model interface (`run.py`), which reads the file `args.txt` (see `run.py`)
+The image runs `pymock /app/input/args.txt /app/forecasts`, so the input and output folders
+are mounted at run time:
 
 ```
-docker run --rm --volume $PWD:/usr/src/pymock:rw model_pymock python run.py input/args.txt
+docker run --rm -u $(id -u):$(id -g) -v $PWD/input:/app/input -v $PWD/forecasts:/app/forecasts pymock
 ```
 
-### Run in Docker and using binary file and parameters.txt
-
-Runs the model using the binary created from `setup.cfg` (see lines 28-30
-therein).
-
-```
-docker run --rm --volume $PWD:/usr/src/pymock:rw model_pymock pymock input/args.txt
-```
-
-
-
-
+floatCSEP runs the model as `pymock {args_path}` from the model folder (or from `/app` in
+Docker), so the forecast is written to the model's `forecasts/` folder.

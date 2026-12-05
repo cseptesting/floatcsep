@@ -7,6 +7,7 @@ markdown-pdf
 matplotlib
 packaging
 pandas
+psutil
 pycsep
 pyyaml
 requests

@@ -1,9 +1,14 @@
+import copy
 import datetime
 import json
+import os
 import logging
+import threading
+from collections import OrderedDict
 from abc import ABC, abstractmethod
 from os.path import isfile, exists
-from typing import Sequence, Union, List, TYPE_CHECKING, Callable
+from pathlib import Path
+from typing import Sequence, Union, List, TYPE_CHECKING, Callable, Optional
 
 import csep
 import numpy
@@ -24,6 +29,7 @@ from floatcsep.utils.file_io import (
     CatalogSerializer,
     CatalogParser,
 )
+from floatcsep.space import TestingSpace
 from floatcsep.utils.helpers import str2timewindow, parse_csep_func
 from floatcsep.utils.helpers import timewindow2str
 
@@ -51,6 +57,10 @@ class CatalogRepository:
         """
         self.name = "CatalogRepository"
         self.cat_path = None
+        self.source = None
+        self.query = False
+        self.mode = "fixed"
+        self.snapshot = None
         self._catalog = None
         self.registry = registry
         self.time_config = {}
@@ -93,6 +103,7 @@ class CatalogRepository:
         time_config: dict,
         region_config: dict,
         input_config: dict = None,
+        space: "TestingSpace" = None,
     ):
         """
         Sets the catalog to be used for the experiment.
@@ -104,7 +115,12 @@ class CatalogRepository:
             input_config: Input data configuration (see
                 :func:`~floatcsep.utils.helpers.read_input_cfg`). Its ``catalog`` block
                 sets how the models' input catalogs are filtered.
+            space: Testing space, to which the test catalogs are filtered. Built from
+                ``region_config`` if not given.
         """
+        if space is None and region_config.get("magnitudes") is not None:
+            space = TestingSpace.from_config(region_config)
+        self.space = space
         self.time_config = time_config
         self.region_config = region_config
         self.input_config = input_config or {}
@@ -130,40 +146,127 @@ class CatalogRepository:
     @property
     def catalog(self) -> CSEPCatalog:
         """
-        Returns a CSEP catalog loaded from the given query function or a stored file if it
-        exists.
+        The main catalog, read on first use (see :meth:`load`). Setting up an experiment does
+        not query the network.
         """
+        if self._catalog is None and self.source is not None:
+            self.load()
         return self._catalog
 
     @catalog.setter
-    def catalog(self, cat: Union[Callable, CSEPCatalog, str]) -> None:
-        if cat is None:
-            self._catalog = None
-            self.cat_path = None
+    def catalog(self, cat: Union[Callable, CSEPCatalog, str, dict]) -> None:
+        """
+        Sets the catalog source: a file, a query function (e.g. ``query_bsi``) or a
+        :class:`~csep.core.catalogs.CSEPCatalog`, optionally as ``{source: ..., mode: ...}``.
 
-        elif isfile(self.registry.abs(cat)):
-            log.info(f"\tCatalog: {cat}")
-            try:
-                reader = getattr(CatalogParser, "json")
-                self._catalog = reader(self.registry.abs(cat))
-            except json.JSONDecodeError:
-                self._catalog = csep.load_catalog(self.registry.abs(cat))
+        * ``mode: fixed`` (default): one catalog for the whole experiment. A query is made
+          once and stored as ``catalog.json``; setting up, plotting or exporting an experiment
+          never queries the network.
+        * ``mode: incremental``: each run reads the source again (query or file) and, if its
+          content changed, keeps it as a new snapshot in ``<run_dir>/catalogs``. The latest
+          snapshot is the experiment catalog, and it covers up to the time it was taken (see
+          :meth:`update` and :attr:`coverage`).
+        """
+        self.mode = "fixed"
+        if isinstance(cat, dict):
+            self.mode = cat.get("mode", "fixed")
+            cat = cat.get("source")
+        if self.mode not in ("fixed", "incremental"):
+            raise ValueError(f"catalog mode must be 'fixed' or 'incremental', not {self.mode}")
+        self.source = cat
+        self._catalog = None
+        self.query = False
+        self.snapshot = None
+        if cat is None:
+            self.cat_path = None
+        elif isinstance(cat, CSEPCatalog):
+            self._catalog = cat
+            self.cat_path = self.registry.rel("catalog.json")
+            CatalogSerializer.json(catalog=cat, filename=self.registry.abs(self.cat_path))
+        elif isinstance(cat, str) and isfile(self.registry.abs(cat)):
             self.cat_path = self.registry.rel(cat)
             self.name = cat
+            log.info(f"\tCatalog: {cat}")
         else:
-            query_function = parse_csep_func(cat)
-            bounds = self.query_bounds()
-
-            self._catalog = query_function(catalog_id="catalog", **bounds)
+            parse_csep_func(cat)
+            self.query = True
             self.cat_path = self.registry.rel("catalog.json")
-            self.name = cat
-            writer = getattr(CatalogSerializer, "json")
-            writer(catalog=self._catalog, filename=self.registry.abs(self.cat_path))
+            self.name = cat if isinstance(cat, str) else getattr(cat, "__name__", "catalog")
+            log.info(f"\tCatalog: '{self.name}', stored at '{self.cat_path}'")
+        if self.mode == "incremental":
+            snaps = self.snapshots()
+            if snaps:
+                self.snapshot = snaps[-1]
+                self.cat_path = self.registry.rel(snaps[-1])
 
-            if isfile(self.registry.abs(self.cat_path)):
-                log.info(f"\tCatalog: stored " f"'{self.cat_path}' " f"from '{cat}'")
-            else:
-                log.info(f"\tCatalog: '{cat}'")
+    def snapshots(self) -> list:
+        """Stored snapshots of an incremental catalog, oldest first."""
+        folder = Path(self.registry.run_dir, "catalogs")
+        return sorted(folder.glob("catalog_*.json")) if folder.is_dir() else []
+
+    @property
+    def coverage(self) -> Optional[datetime.datetime]:
+        """
+        Time up to which the catalog is taken as complete: the time of the latest snapshot of
+        an incremental catalog (UTC, naive), or None (no limit) for a fixed catalog.
+        """
+        if self.mode != "incremental" or self.snapshot is None:
+            return None
+        stamp = Path(self.snapshot).stem.split("_")[1]
+        return datetime.datetime.strptime(stamp, "%Y%m%dT%H%M%S")
+
+    def fetch(self) -> CSEPCatalog:
+        if self.query:
+            return parse_csep_func(self.source)(catalog_id="catalog", **self.query_bounds())
+        path = self.registry.abs(self.source)
+        try:
+            return CatalogParser.json(path)
+        except json.JSONDecodeError:
+            return csep.load_catalog(path)
+
+    def update(self) -> bool:
+        """
+        Reads the source of an incremental catalog again and keeps it as a new snapshot if its
+        events differ from the latest one. Does nothing for a fixed catalog.
+
+        Returns:
+            Whether a new snapshot was taken.
+        """
+        if self.mode != "incremental" or self.source is None:
+            return False
+        cat = self.fetch()
+        if self.snapshot is not None:
+            last = CatalogParser.json(self.snapshot)
+            if last.data.dtype == cat.data.dtype and last.data.tobytes() == cat.data.tobytes():
+                log.info("No new catalog: the source has not changed since the last snapshot")
+                return False
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
+        snap = Path(self.registry.run_dir, "catalogs", f"catalog_{stamp}.json")
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        CatalogSerializer.json(catalog=cat, filename=snap)
+        self.snapshot, self.cat_path, self._catalog = snap, self.registry.rel(snap), cat
+        log.info(f"New catalog snapshot {self.cat_path}: {cat.get_number_of_events()} events")
+        return True
+
+    def load(self) -> CSEPCatalog:
+        """
+        Reads the experiment catalog: the stored file or snapshot. A fixed query catalog is
+        queried only if it was never stored.
+        """
+        if self.mode == "incremental" and self.snapshot is None:
+            self.update()
+            return self._catalog
+        path = self.registry.abs(self.cat_path)
+        if self.query and self.mode == "fixed" and not isfile(path):
+            self._catalog = self.fetch()
+            CatalogSerializer.json(catalog=self._catalog, filename=path)
+            log.info(f"\tCatalog: stored '{self.cat_path}' from '{self.name}'")
+        else:
+            try:
+                self._catalog = CatalogParser.json(path)
+            except json.JSONDecodeError:
+                self._catalog = csep.load_catalog(path)
+        return self._catalog
 
     def query_bounds(self) -> dict:
         """
@@ -186,7 +289,10 @@ class CatalogRepository:
             depth_max = max(depth_max, inp["depth_max"])
         bounds = {
             "start_time": start,
-            "end_time": max([item for sublist in self.time_windows for item in sublist]),
+            "end_time": min(
+                max([item for sublist in self.time_windows for item in sublist]),
+                datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+            ),
             "min_magnitude": mag_min,
             "max_depth": depth_max,
         }
@@ -268,7 +374,8 @@ class CatalogRepository:
     def set_test_cats(self, tstring: str, fmt: str = "json") -> None:
         """
         Filters the complete experiment catalog to a test sub-catalog bounded by the test
-        time-window. Writes it to filepath defined in :attr:`Experiment.registry`
+        time-window. Writes it to filepath defined in :attr:`Experiment.registry`, unless the
+        file already holds the same events, so its access date (and hash) stay the same.
 
         Args:
             tstring (str): Time window string
@@ -282,22 +389,16 @@ class CatalogRepository:
             f"{self.registry.rel(test_cat_name)}"
         )
         start, end = str2timewindow(tstring)
-        filters = [
-            f"origin_time < {datetime_to_utc_epoch(end)}",
-            f"origin_time >= {datetime_to_utc_epoch(start)}",
-            f"magnitude >= {self.mag_min}",
-            f"magnitude < {self.mag_max}",
-        ]
-        depth_min = self.region_config.get("depth_min", None)
-        depth_max = self.region_config.get("depth_max", None)
-        if depth_min is not None:
-            filters.append(f"depth >= {depth_min}")
-        if depth_max is not None:
-            filters.append(f"depth < {depth_max}")
-        sub_cat = self.catalog.filter(filters, in_place=False)
-        if self.region and sub_cat.get_number_of_events() > 0:
-            sub_cat.filter_spatial(region=self.region, in_place=True)
+        sub_cat = self.catalog.filter(self.space.filters(start, end), in_place=False)
+        if self.space.region and sub_cat.get_number_of_events() > 0:
+            sub_cat.filter_spatial(region=self.space.region, in_place=True)
+        sub_cat = self.space.filter_cells(sub_cat)
 
+        if isfile(test_cat_name):
+            old = getattr(CatalogParser, fmt)(test_cat_name)
+            if old.data.dtype == sub_cat.data.dtype and old.data.tobytes() == sub_cat.data.tobytes():
+                log.debug("[Catalogs] Testing catalog unchanged, kept as is")
+                return
         writer = getattr(CatalogSerializer, fmt)
         writer(catalog=sub_cat, filename=test_cat_name)
 
@@ -414,6 +515,13 @@ class CatalogForecastRepository(ForecastRepository):
     model. The flag `lazy_load` can be set to False so the catalogs are stored in memory and
     reduce the time required to parse files.
 
+    The synthetic catalogs are never kept in memory (``store=False``): each pass over them
+    reads the file again, and only the binned rates computed by the tests are kept.
+
+    A model's ``reader: module:function`` replaces the parser of the file format. It is
+    called as ``reader(path, name, start_time, end_time, n_cat, region, apply_filters,
+    filter_spatial, store)`` and returns a :class:`csep.core.forecasts.CatalogForecast`.
+
     """
 
     def __init__(self, registry: ModelFileRegistry, **kwargs):
@@ -426,6 +534,7 @@ class CatalogForecastRepository(ForecastRepository):
         """
         self.registry = registry
         self.lazy_load = kwargs.get("lazy_load", True)
+        self.reader = parse_csep_func(kwargs.get("reader"))
         self.forecasts = {}
 
     def load_forecast(
@@ -460,7 +569,9 @@ class CatalogForecastRepository(ForecastRepository):
 
         fc_path = self.registry.get_forecast_key(tstring)
         fmt = self.registry.fmt
-        f_parser = getattr(CatalogForecastParsers, fmt[1:] if fmt.endswith(".") else fmt)
+        f_parser = self.reader or getattr(
+            CatalogForecastParsers, fmt[1:] if fmt.startswith(".") else fmt
+        )
 
         forecast_ = f_parser(
             fc_path,
@@ -471,6 +582,7 @@ class CatalogForecastRepository(ForecastRepository):
             region=region,
             apply_filters=True,
             filter_spatial=True,
+            store=False,
         )
         return forecast_
 
@@ -481,8 +593,9 @@ class CatalogForecastRepository(ForecastRepository):
 class GriddedForecastRepository(ForecastRepository):
     """
     The class is responsible to access (or store in memory) the gridded-based forecasts of a
-    model. A keyword `lazy_load` can be set to False so the catalogs are stored in memory and
-    avoid parsing files repeatedly (Skip for large files).
+    model. The parsed files are kept in a bounded cache (least recently used out), so a
+    time-independent forecast is parsed once for all windows, and memory stays bounded for
+    long time-dependent runs. ``lazy_load: True`` turns the cache off.
 
     """
 
@@ -492,11 +605,16 @@ class GriddedForecastRepository(ForecastRepository):
         Args:
             registry (ModelRegistry): The registry containing the keys/path to the forecasts
              given their time-windows.
-            **kwargs:
+            **kwargs: ``lazy_load`` (bool), ``cache_size`` (int, parsed files kept, 8) and
+                ``reader`` (``module:function``), a parser returning ``(rates, region,
+                magnitudes)`` from a forecast path, used instead of the one of the file format.
         """
         self.registry = registry
         self.lazy_load = kwargs.get("lazy_load", False)
-        self.forecasts = {}
+        self.cache_size = 0 if self.lazy_load else int(kwargs.get("cache_size", 8))
+        self.reader = parse_csep_func(kwargs.get("reader"))
+        self.forecasts = OrderedDict()
+        self.lock = threading.Lock()
 
     def load_forecast(
         self, tstring: Union[str, list] = None, name="", region=None, forecast_unit=1
@@ -508,7 +626,8 @@ class GriddedForecastRepository(ForecastRepository):
             tstring (str, list): String representing the time-window
             name (str): Forecast name
             region (optional): A region, in case the forecast requires to be filtered lazily.
-            forecast_unit (float): The time unit (in decimal years) that the forecast represents
+            forecast_unit (float): The time unit (in decimal years) that the forecast represents.
+                If None, the forecast is taken as the expected counts in its time window.
 
         Returns:
             The CSEP CatalogForecast object or a list of them.
@@ -522,15 +641,25 @@ class GriddedForecastRepository(ForecastRepository):
         self, tstring: str, name: str, forecast_unit: float
     ) -> GriddedForecast:
         """Helper method to get or load a single forecast."""
-        if tstring in self.forecasts:
-            log.debug(f"Using {name} forecast for {tstring} from memory")
-            return self.forecasts[tstring]
-        else:
-            log.debug(f"Loading {name} forecast for {tstring}")
-            forecast = self._load_single_forecast(tstring, forecast_unit, name)
-            if not self.lazy_load:
-                self.forecasts[tstring] = forecast
-            return forecast
+        log.debug(f"Loading {name} forecast for {tstring}")
+        return self._load_single_forecast(tstring, forecast_unit, name)
+
+    def _parse(self, path: str) -> tuple:
+        with self.lock:
+            if path in self.forecasts:
+                self.forecasts.move_to_end(path)
+                return self.forecasts[path]
+        fmt = self.registry.fmt
+        parser = self.reader or getattr(
+            GriddedForecastParsers, fmt[1:] if fmt.startswith(".") else fmt
+        )
+        parsed = parser(path)
+        if self.cache_size:
+            with self.lock:
+                self.forecasts[path] = parsed
+                while len(self.forecasts) > self.cache_size:
+                    self.forecasts.popitem(last=False)
+        return parsed
 
     def _load_single_forecast(self, tstring: str, fc_unit: float = 1, name_=""):
 
@@ -540,10 +669,7 @@ class GriddedForecastRepository(ForecastRepository):
         tstring_ = timewindow2str([start_date, end_date])
 
         f_path = self.registry.get_forecast_key(tstring_)
-        fmt = self.registry.fmt
-        f_parser = getattr(GriddedForecastParsers, fmt[1:] if fmt.startswith(".") else fmt)
-
-        rates, region, mags = f_parser(f_path)
+        rates, region, mags = self._parse(f_path)
 
         forecast_ = GriddedForecast(
             name=f"{name_}",
@@ -554,7 +680,7 @@ class GriddedForecastRepository(ForecastRepository):
             end_time=end_date,
         )
 
-        scale = time_horizon / fc_unit
+        scale = time_horizon / fc_unit if fc_unit else 1.0
         if scale != 1.0:
             forecast_ = forecast_.scale(scale)
 
@@ -647,9 +773,17 @@ class ResultsRepository:
                     return int(obj)
                 if isinstance(obj, numpy.floating):
                     return float(obj)
+                if isinstance(obj, numpy.bool_):
+                    return bool(obj)
                 if isinstance(obj, numpy.ndarray):
                     return obj.tolist()
                 return json.JSONEncoder.default(self, obj)
 
-        with open(path, "w") as _file:
+        dist = result.test_distribution
+        if dist is None or isinstance(dist, str):
+            result = copy.copy(result)
+            result.test_distribution = []
+        tmp = f"{path}.tmp"
+        with open(tmp, "w") as _file:
             json.dump(result.to_dict(), _file, indent=4, cls=NumpyEncoder)
+        os.replace(tmp, path)

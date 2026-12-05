@@ -4,20 +4,117 @@ import json
 import logging
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import venv
+from collections import deque
+from functools import cached_property
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Union, List
+from typing import Callable, List, Union
 import re
 import docker
 import yaml
 from docker.errors import ImageNotFound, APIError
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
+from floatcsep.utils.helpers import dir_hash
+
 
 log = logging.getLogger("floatLogger")
+
+
+class Sampler(threading.Thread):
+    """
+    Samples the memory and CPU time of a running model every ``every`` seconds, for the run
+    record. ``read`` returns ``(memory_bytes, cpu_seconds)`` or None once the model is gone.
+    """
+
+    def __init__(self, read: Callable, every: float = 1.0):
+        super().__init__(daemon=True)
+        self.read, self.every = read, every
+        self.peak, self.cpu = 0, 0.0
+        self.done = threading.Event()
+
+    def run(self):
+        while not self.done.wait(self.every):
+            try:
+                val = self.read()
+            except Exception:
+                val = None
+            if val:
+                self.peak = max(self.peak, int(val[0]))
+                self.cpu = max(self.cpu, float(val[1]))
+
+    def stop(self, seconds: float) -> dict:
+        self.done.set()
+        return {"peak_memory": self.peak, "cpu": self.cpu / seconds if seconds > 0 else 0.0}
+
+
+def tree_usage(pid: int):
+    """Memory (RSS) and CPU seconds of a process and all its children."""
+    if psutil is None:
+        return None
+    try:
+        root = psutil.Process(pid)
+        procs = [root] + root.children(recursive=True)
+    except psutil.Error:
+        return None
+    mem = cpu = 0.0
+    for p in procs:
+        try:
+            mem += p.memory_info().rss
+            t = p.cpu_times()
+            cpu += t.user + t.system
+        except psutil.Error:
+            pass
+    return mem, cpu
+
+
+def stream(process, name: str, command: str, log_file=None, env: str = None) -> dict:
+    """
+    Streams the output of a model process to the debug log and to ``log_file``, and raises
+    with the last lines of output if it fails.
+
+    Returns:
+        The run record: environment, exit code, duration and log file.
+    """
+    t0 = time.perf_counter()
+    tail = deque(maxlen=20)
+    sampler = Sampler(lambda: tree_usage(process.pid))
+    sampler.start()
+    out = open(log_file, "w") if log_file else None
+    try:
+        for line in process.stdout:
+            log.debug(f"[{name}] {line.rstrip()}")
+            tail.append(line.rstrip())
+            if out:
+                out.write(line)
+    finally:
+        if out:
+            out.close()
+    rc = process.wait()
+    dt = time.perf_counter() - t0
+    usage = sampler.stop(dt)
+    if rc != 0:
+        raise RuntimeError(
+            f"[{name}] Command failed with exit code {rc}: {command}\n" + "\n".join(tail)
+        )
+    return {
+        "env": env,
+        "exit_code": rc,
+        "duration": dt,
+        "log": str(log_file) if log_file else None,
+        **usage,
+    }
 
 
 class EnvironmentManager(ABC):
@@ -52,6 +149,7 @@ class EnvironmentManager(ABC):
         pass
 
     @abstractmethod
+
     def env_exists(self):
         """
         Checks if the environment already exists.
@@ -79,16 +177,64 @@ class EnvironmentManager(ABC):
         """
         pass
 
+    SKIP_DIRS = {"input", "forecasts"}
+    BUILD_FILES = (
+        "environment.yml",
+        "environment.yaml",
+        "requirements*.txt",
+        "setup.py",
+        "setup.cfg",
+        "pyproject.toml",
+    )
+
+    @property
+    def env_prefix(self) -> str:
+        """Base name and model directory hash, shared by every env built for this model."""
+        path_hash = hashlib.md5(self.model_directory.encode()).hexdigest()[:8]
+        return f"{self.base_name}_{path_hash}"
+
     def generate_env_name(self) -> str:
         """
-        Generates a unique environment name by hashing the model directory and appending it
-        to the base name.
+        Environment name ``{base_name}_{dir_hash}_{source_hash}``, so changed dependency
+        specs get a new environment.
 
         Returns:
             str: A unique name for the environment.
         """
-        dir_hash = hashlib.md5(self.model_directory.encode()).hexdigest()[:8]
-        return f"{self.base_name}_{dir_hash}"
+        return f"{self.env_prefix}_{self.build_hash[:12]}"
+
+    @cached_property
+    def env_name(self) -> str:
+        return self.generate_env_name()
+
+    @cached_property
+    def build_hash(self) -> str:
+        """Source hash computed once, so files written by a run do not change it."""
+        return self.source_hash()
+
+    def source_hash(self) -> str:
+        """
+        Hash of the files (paths and contents) the environment is built from. If
+        ``BUILD_FILES`` is set, only those top-level files: conda and venv install the model in
+        editable mode, so only its dependency specs need a new env. Otherwise the whole model
+        folder, skipping the top-level ``input`` and ``forecasts`` folders, which floatCSEP
+        writes at run time, and at any level hidden folders, ``__pycache__``, ``*.egg-info``
+        and virtual environments, which are written by git, python or pip.
+        """
+        root = Path(self.model_directory)
+        md5 = hashlib.md5()
+        if self.BUILD_FILES:
+            paths = sorted({p for g in self.BUILD_FILES for p in root.glob(g) if p.is_file()})
+            for path in paths:
+                md5.update(path.name.encode())
+                md5.update(path.read_bytes())
+            return md5.hexdigest()
+        return dir_hash(root, self.SKIP_DIRS)
+
+    def is_stale(self, name: str) -> bool:
+        """True for envs of this model built from other specs, or named before hashing."""
+        pattern = rf"{re.escape(self.env_prefix)}(_[0-9a-f]{{12}})?"
+        return name != self.env_name and re.fullmatch(pattern, name) is not None
 
 
 class CondaManager(EnvironmentManager):
@@ -109,7 +255,6 @@ class CondaManager(EnvironmentManager):
         """
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
-        self.env_name = self.generate_env_name()
         self.package_manager = self.detect_package_manager()
 
     @staticmethod
@@ -294,6 +439,28 @@ class CondaManager(EnvironmentManager):
             raise RuntimeError(f"Env {self.env_name} was not created successfully")
 
         self.install_dependencies()
+        self.remove_stale()
+
+    def remove_stale(self) -> None:
+        """Removes the envs of this model built from previous specs."""
+        res = subprocess.run(
+            [self._conda_exe(), "env", "list", "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if res.returncode != 0:
+            return
+        for path in json.loads(res.stdout).get("envs", []):
+            name = os.path.basename(path)
+            if self.is_stale(name):
+                log.info(f"Removing superseded env: {name}")
+                subprocess.run(
+                    [self._build_exe(), "env", "remove", "-n", name, "-y", "-q"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+
 
     def env_exists(self) -> bool:
         """
@@ -335,31 +502,28 @@ class CondaManager(EnvironmentManager):
                 f"[{self.base_name}] pip install failed with exit code {rc}: {cmd}"
             )
 
-    def run_command(self, command, **kwargs) -> None:
+    def run_command(self, command, log_file=None, **kwargs) -> dict:
         """
         Runs a specified command within the conda environment.
 
         Args:
             command (str): The command to be executed in the conda environment.
+            log_file (str): File where the command output is written.
+
+        Returns:
+            The run record (see :func:`stream`).
         """
         conda = self._conda_exe()
-        cmd = [conda, "run", "--live-stream", "-n", self.env_name, command]
+        cmd = [conda, "run", "--live-stream", "-n", self.env_name, *shlex.split(command)]
 
         process = subprocess.Popen(
             cmd,
+            cwd=self.model_directory,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             universal_newlines=True,
         )
-        assert process.stdout is not None
-        for line in process.stdout:
-            log.debug(f"[{self.base_name}] {line.rstrip()}")
-        rc = process.wait()
-
-        if rc != 0:
-            log.error(f"[{self.base_name}] Command exited with code {rc}: {command}")
-        else:
-            log.debug(f"[{self.base_name}] Command finished successfully.")
+        return stream(process, self.base_name, command, log_file, env=self.env_name)
 
 
 class VenvManager(EnvironmentManager):
@@ -380,8 +544,10 @@ class VenvManager(EnvironmentManager):
 
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
-        self.env_name = self.generate_env_name()
-        self.env_path = os.path.join(model_directory, self.env_name)
+
+    @property
+    def env_path(self) -> str:
+        return os.path.join(self.model_directory, self.env_name)
 
     def create_environment(self, force=False):
         """
@@ -400,6 +566,15 @@ class VenvManager(EnvironmentManager):
             venv.EnvBuilder(with_pip=True, clear=True, symlinks=True).create(self.env_path)
             log.info(f"\tVirtual environment created: {self.env_name}")
             self.install_dependencies()
+            self.remove_stale()
+
+    def remove_stale(self) -> None:
+        """Removes the venvs of this model built from previous specs."""
+        for d in Path(self.model_directory).iterdir():
+            if self.is_stale(d.name) and (d / "pyvenv.cfg").exists():
+                log.info(f"Removing superseded virtual environment: {d.name}")
+                shutil.rmtree(d, ignore_errors=True)
+
 
     def env_exists(self) -> bool:
         """
@@ -420,12 +595,16 @@ class VenvManager(EnvironmentManager):
         cmd = f"{pip_executable} install -e {os.path.abspath(self.model_directory)}"
         self.run_command(cmd)
 
-    def run_command(self, command, **kwargs) -> None:
+    def run_command(self, command, log_file=None, **kwargs) -> dict:
         """
         Executes a specified command in the virtual environment and logs the output.
 
         Args:
             command (str): The command to be executed in the virtual environment.
+            log_file (str): File where the command output is written.
+
+        Returns:
+            The run record (see :func:`stream`).
         """
 
         activate_script = os.path.join(self.env_path, "bin", "activate")
@@ -448,21 +627,14 @@ class VenvManager(EnvironmentManager):
         process = subprocess.Popen(
             full_command,
             shell=True,
+            cwd=self.model_directory,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             universal_newlines=True,
             bufsize=1,
         )
-        assert process.stdout is not None
-        for line in process.stdout:
-            log.info(f"[{self.base_name}]: {line.rstrip()}")
-
-        rc = process.wait()
-        if rc != 0:
-            raise RuntimeError(
-                f"[{self.base_name}] Command failed with exit code {rc}: {command}"
-            )
+        return stream(process, self.base_name, command, log_file, env=self.env_name)
 
 
 class DockerManager(EnvironmentManager):
@@ -471,17 +643,31 @@ class DockerManager(EnvironmentManager):
     containers for the environment.
     """
 
+    HASH_LABEL = "floatcsep.source_hash"
+    BUILD_FILES = None
+
     def __init__(self, base_name: str, model_directory: str) -> None:
         self.base_name = base_name.replace(" ", "_")
         self.model_directory = model_directory
 
-        # use a lower-case slug for tags
-        slug = self.base_name.lower()
-        self.image_tag = f"{slug}_image"
+        slug = re.sub(r"[^a-z0-9._-]", "_", self.base_name.lower()).strip("._-") or "model"
+        self.slug = slug
         self.container_name = f"{slug}_container"
 
-        # Docker SDK client
-        self.client = docker.from_env()
+    @cached_property
+    def client(self) -> docker.DockerClient:
+        """Docker SDK client, connected on first use, so a model can be set up without a
+        Docker daemon (e.g. to plot or export results)."""
+        return docker.from_env()
+
+    @property
+    def image_tag(self) -> str:
+        """
+        Image reference ``{slug}:{hash}``, unique per model source. Models sharing a name but
+        built from different sources get different images, and a changed source gets a new
+        image.
+        """
+        return f"{self.slug}:{self.build_hash[:12]}"
 
     def create_environment(self, force: bool = False) -> None:
         """
@@ -496,7 +682,6 @@ class DockerManager(EnvironmentManager):
             except APIError as e:
                 log.warning(f"[{self.base_name}] Could not remove image: {e}")
 
-        # If image is missing or rebuild was requested, build it now
         if force or not self.env_exists():
             build_path = os.path.abspath(self.model_directory)
             uid, gid = os.getuid(), os.getgid()
@@ -512,6 +697,7 @@ class DockerManager(EnvironmentManager):
                 rm=True,
                 decode=True,
                 buildargs=build_args,
+                labels={self.HASH_LABEL: self.build_hash},
                 nocache=False,  # todo: create model arg for --no-cache
             )
 
@@ -525,6 +711,7 @@ class DockerManager(EnvironmentManager):
                     log.error(f"[{self.base_name}][build error] {msg}")
                     raise RuntimeError(f"Docker build error: {msg}")
             log.info(f"[{self.base_name}] Successfully built '{self.image_tag}'")
+
 
     def env_exists(self) -> bool:
         """
@@ -544,16 +731,21 @@ class DockerManager(EnvironmentManager):
 
     def run_command(
         self,
-        command: List[str] = None,
+        command: str = None,
         run_label: str = None,
         input_volume: Union[Path, str] = None,
         forecast_volume: Union[Path, str] = None,
         mem_limit=None,
         cpus=None,
-    ) -> None:
+        log_file=None,
+    ) -> dict:
         """
-        Runs the model’s Docker container with input/ and forecasts/ mounted.
-        Streams logs and checks for non-zero exit codes.
+        Runs the model’s Docker container with input/ and forecasts/ mounted, executing
+        ``command`` (``{func} {args_path}``) in place of the image entrypoint, if given.
+        The container output is written to ``log_file`` and a non-zero exit code raises.
+
+        Returns:
+            The run record: environment, image and digest, exit code, duration and log file.
         """
         model_root = Path(self.model_directory).resolve()
         host_volume_input = input_volume or model_root / "input"
@@ -577,6 +769,8 @@ class DockerManager(EnvironmentManager):
             except AttributeError:
                 pass
 
+        if command:
+            run_kwargs["entrypoint"] = shlex.split(command)
         if run_label:
             run_kwargs["labels"] = {"model_timewindow": run_label}
         if mem_limit:
@@ -594,23 +788,44 @@ class DockerManager(EnvironmentManager):
 
         cid = container.id
         log.debug(f"[{self.base_name}] Using container {cid[:12]} for task {run_label}")
-        exit_code = container.wait().get("StatusCode", 1)
+        t0 = time.perf_counter()
 
+        def usage():
+            st = container.stats(stream=False)
+            mem = st.get("memory_stats", {}).get("usage", 0)
+            cpu = st.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0) / 1e9
+            return mem, cpu
+
+        sampler = Sampler(usage, every=2.0)
+        sampler.start()
+        exit_code = container.wait().get("StatusCode", 1)
+        dt = time.perf_counter() - t0
+        stats = sampler.stop(dt)
+        logs = container.logs(stdout=True, stderr=True).decode(errors="ignore")
+        container.remove(force=True)
+        if log_file:
+            Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+            Path(log_file).write_text(logs)
         if exit_code != 0:
-            logs = container.logs(stdout=True, stderr=True, tail=2000)
-            log.error(
-                f"[{self.base_name}] Container {cid[:12]} for task name {run_label} exited with"
-                f" code {exit_code}."
-            )
-            log.debug(f"[{self.base_name}]. Last logs:\n{logs.decode(errors='ignore')}")
-            container.remove(force=True)
+            tail = "\n".join(logs.splitlines()[-20:])
             raise RuntimeError(
-                f"[{self.base_name}] Container {cid[:12]} for task name {run_label} exited with"
-                f" code {exit_code}."
+                f"[{self.base_name}] Container {cid[:12]} for task {run_label} exited with"
+                f" code {exit_code}:\n{tail}"
             )
-        else:
-            container.remove(force=True)
-            log.info(f"[{self.base_name}] Finished successfully.")
+        log.info(f"[{self.base_name}] Finished successfully.")
+        try:
+            digest = self.client.images.get(self.image_tag).id
+        except (ImageNotFound, APIError):
+            digest = None
+        return {
+            "env": "docker",
+            "image": self.image_tag,
+            "digest": digest,
+            "exit_code": exit_code,
+            "duration": dt,
+            "log": str(log_file) if log_file else None,
+            **stats,
+        }
 
     def install_dependencies(self) -> None:
         """

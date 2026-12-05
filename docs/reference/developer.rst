@@ -4,7 +4,7 @@ Developer Notes
 Last updated: 03 February 2026
 
 Creating a new release of floatCSEP
---------------------------------
+-----------------------------------
 
 These are the steps required to create a new release of floatCSEP. CI tools will automatically
 bump the version on `PyPI` and `conda-forge`. Note: permissions are required to push new versions to `PyPI`.

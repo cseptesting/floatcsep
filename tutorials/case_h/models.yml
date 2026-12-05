@@ -1,5 +1,5 @@
 - etas:
-    giturl: https://github.com/swiss-seismological-service/etas.git
+    giturl: https://github.com/pabloitu/etas.git
     repo_hash: csep/v1.0.0
     path: models/etas
     build: conda

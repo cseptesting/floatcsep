@@ -1,0 +1,22 @@
+{
+    "name": "Sequential Likelihood",
+    "sim_name": "MPS04",
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": 1,
+    "observed_statistic": [
+        -84.35631653839089,
+        -97.43268052749262,
+        -167.10431767480037,
+        -177.17401683168356
+    ],
+    "test_distribution": [
+        0,
+        1,
+        2,
+        3
+    ],
+    "status": "normal",
+    "min_mw": 5.0,
+    "type": "EvaluationResult"
+}

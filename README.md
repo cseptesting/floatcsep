@@ -75,8 +75,9 @@ type
 floatcsep run config.yml
 ```
 
-A runtime directory will be created in a `results` folder. The experiment results can be
-visualized in `results/report.md`, `results/report.pdf` or in a dashboard with:
+A runtime directory will be created in a `results` folder. Running the same command again only
+does what is missing or has changed (see `floatcsep status config.yml`). The experiment results
+can be visualized in `results/report.md`, `results/report.pdf` or in a dashboard with:
 
 ```
 floatcsep view config.yml
@@ -93,11 +94,12 @@ floatcsep view config.yml
 
 # Roadmap and Known Issues
 
-* Create tool to check a TD model's interface with ``floatcsep``
-* Define a dependency strategy to ensure experiments' reproducibility (e.g., storing docker image).
-* Implement spatial database and HDF5 experiment storage feature
-* Set up task parallelization
-* Document the process of an experiment deployment
+* Tool to check a time-dependent model's interface with ``floatcsep``
+* Bundles to publish and reproduce an experiment at a given level (code and environment, input
+  data, or all outputs)
+* Executors for clusters (e.g., Slurm), using the same task plan
+* Projected regions (e.g., in km) and per-cell magnitudes in **pyCSEP** regions
+* Document the deployment of a prospective experiment
 
 # Contributing
 

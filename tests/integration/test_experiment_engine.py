@@ -7,16 +7,17 @@ class FakeTaskGraph:
     def __init__(self):
         self.ran_serial = False
         self.ran_parallel = False
+        self.failed = {}
         self._ntasks = 3
 
     @property
     def ntasks(self):
         return self._ntasks
 
-    def run(self):
+    def run(self, execute):
         self.ran_serial = True
 
-    def run_parallel(self, max_workers: int):
+    def run_parallel(self, execute, max_workers: int, pool=None, estimate=None):
         self.ran_parallel = True
         self.max_workers = max_workers
 
@@ -54,7 +55,7 @@ class TestExperimentEngineInterface(unittest.TestCase):
 
         exp.run()
 
-        mock_seed.assert_called_once_with(1234)
+        mock_seed.assert_not_called()
         self.assertTrue(exp.task_graph.ran_parallel)
         self.assertEqual(exp.task_graph.max_workers, 5)
 

@@ -2,6 +2,9 @@ import time
 import unittest
 import logging
 
+from types import SimpleNamespace
+
+from floatcsep.experiment import execute as run_task
 from floatcsep.infrastructure.engine import TaskGraph, Task
 
 
@@ -41,14 +44,14 @@ class TestEngineModelIntegration(unittest.TestCase):
         mdl = Model("Dummy")
 
         g = TaskGraph()
-        t_cat = Task(cat, "set_test_cats", tstring="W1")
-        t_mdl = Task(mdl, "create_forecast", tstring="W1", force=False)
+        t_cat = g.add(Task("test_catalog", window="W1"))
+        g.add(Task("forecast", model=mdl.name, window="W1", kwargs={"force": False}), [t_cat.key])
+        exp = SimpleNamespace(catalog_repo=cat, get_model=lambda name: mdl)
 
-        g.add(t_cat)
-        g.add(t_mdl)
-        g.add_dependency(t_mdl, dep_inst=cat, dep_meth="set_test_cats", dkw="W1")
+        def execute(task):
+            return run_task(exp, task)
 
-        g.run()
+        g.run(execute)
 
         self.assertIn(("set_test_cats", "W1"), cat.calls)
         self.assertIn(("create_forecast", "W1", False), mdl.calls)
@@ -58,14 +61,14 @@ class TestEngineModelIntegration(unittest.TestCase):
         mdl = Model("STEP")
 
         g = TaskGraph()
-        t_cat = Task(cat, "set_test_cats", tstring="W2")
-        t_mdl = Task(mdl, "create_forecast", tstring="W2", force=True)
+        t_cat = g.add(Task("test_catalog", window="W2"))
+        g.add(Task("forecast", model=mdl.name, window="W2", kwargs={"force": True}), [t_cat.key])
+        exp = SimpleNamespace(catalog_repo=cat, get_model=lambda name: mdl)
 
-        g.add(t_cat)
-        g.add(t_mdl)
-        g.add_dependency(t_mdl, dep_inst=cat, dep_meth="set_test_cats", dkw="W2")
+        def execute(task):
+            return run_task(exp, task)
 
-        g.run_parallel(max_workers=2)
+        g.run_parallel(execute, max_workers=2)
 
         self.assertIn(("set_test_cats", "W2"), cat.calls)
         self.assertIn(("create_forecast", "W2", True), mdl.calls)

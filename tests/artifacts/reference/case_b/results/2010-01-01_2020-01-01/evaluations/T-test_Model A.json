@@ -1,0 +1,22 @@
+{
+    "name": "Paired T-Test",
+    "sim_name": [
+        "Model A",
+        "Model A"
+    ],
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": [
+        NaN,
+        1.964156677910013,
+        0.05
+    ],
+    "observed_statistic": 0.0,
+    "test_distribution": [
+        0.0,
+        0.0
+    ],
+    "status": "normal",
+    "min_mw": 4.0,
+    "type": "EvaluationResult"
+}
