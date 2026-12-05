@@ -61,7 +61,7 @@ class TestEvaluation(unittest.TestCase):
             Evaluation("N", self.mock_eval, type="other")
 
     def test_registered_by_path(self):
-        e = Evaluation("R", "tests.unit.test_evaluation:registered_test")
+        e = Evaluation("R", f"{registered_test.__module__}:registered_test")
         self.assertEqual(e.func.__name__, "registered_test")
         self.assertEqual(e.type, "batch")
         self.assertEqual(e.as_dict()["R"]["type"], "batch")
