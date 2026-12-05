@@ -174,6 +174,19 @@ Here you can find a comprehensive list of parameters used to configure models
    * - **force_build** (optional)
      - All
      - Forces the build of the model's environment (e.g., creation, dependencies installation  and source-code build)
+   * - **resources** (optional)
+     - TD
+     - CPUs and memory of a model run, e.g. ``{cpus: 2, memory: 8g}``. Without it, they are estimated from earlier runs (see :ref:`experiment_config`). For Docker models they are also set as container limits.
+   * - **reader** (optional)
+     - All
+     - A function ``module:function`` that reads the model's forecast files, in place of the parser of the file format. For gridded forecasts it returns ``(rates, region, magnitudes)``; for catalog-based forecasts, a ``CatalogForecast``.
+   * - **cache_size** (optional)
+     - All
+     - Number of parsed gridded forecast files kept in memory (default ``8``).
+
+Unknown keys, or values of the wrong type (e.g., ``build: dockr``), are an error when the experiment is read.
+
+A forecast is recomputed when the model's entry in this configuration changes, or when the version of its source changes (the files git lists in the model's folder, or the folder contents outside git, without ``input/`` and ``forecasts/``), or when its input catalog changes (see :ref:`running`).
 
 
 
@@ -348,6 +361,8 @@ We distinguish **input data** versus **input arguments**. The input data is give
       seed: 23
       nsims: 1000
 
+   The values are merged in this order, later ones winning: the template ``args_file`` in the model's ``input`` folder, the ``func_kwargs`` of the model configuration, and the window dates. If ``seed`` is in ``func_kwargs``, each window gets its own seed, derived from it (or from the experiment ``seed``) and the window.
+
    Therefore, the model source-code should be at least able to dynamically read the obligatory arguments (simply the time window of the issued forecast)
 
 2. **Input Data**: Correspond to any data source outside the control of the modeler (e.g., authoritative input catalog, testing region). For now, **floatCSEP** just handles an input **catalog**, which are the events of the **main catalog** that occurred before the forecast **start_date**. By default, the input catalog contains the events within the testing magnitude range, without spatial or depth filters. The ``input_config`` option of the experiment configuration (see :ref:`experiment_config`) sets the region, magnitude range, depth range and earliest date of the input catalog, independently from the testing settings. The catalog is written by default in ``model_path/input/catalog.csv`` in the CSEP ascii format (see :doc:`pycsep:concepts/catalogs`), with a header line, as:
@@ -378,7 +393,7 @@ We distinguish **input data** versus **input arguments**. The input data is give
       {prefix}_{start-date}_{end-date}.csv
 
 
-  This ensures that forecast files are easily identified and retrieved by **floatCSEP** for further evaluation.
+  This ensures that forecast files are easily identified and retrieved by **floatCSEP** for further evaluation. An existing forecast is removed before the model runs, and a run that writes no forecast is an error. The output of each run is kept in ``forecasts/logs/``.
 
 
   .. important::

@@ -17,6 +17,7 @@ The `<command>` can be one of the following:
 - `reproduce`: (see folllowing\ section) Reproduce the results of a previously run experiment.
 - `view`: Export the experiment as a web dashboard and open it in the browser (see :ref:`dashboard`).
 - `export`, `serve`: The two steps of `view`, run separately.
+- `status`: Show what is done, failed, stale or pending in an experiment run.
 
 Each command requires a configuration file (in `YAML` format), which defines the parameters of the experiment.
 
@@ -53,6 +54,26 @@ Here is an example of how to run an experiment:
     $ floatcsep run config.yml
 
 
+Running Again: the Run Ledger
+-----------------------------
+
+Every run records each catalog, forecast and evaluation it makes in ``results/ledger.db``: its status, a hash of what it was made from, a hash of the files it wrote, when it ran and with which floatCSEP and pyCSEP versions. Running the experiment again only does what is missing or has changed:
+
+- **done**: made, and nothing it depends on has changed. It is skipped.
+- **failed**: the model or the test raised an error. It is retried on the next run.
+- **stale**: made, but something it depends on has changed since: its entry in the configuration, the model's source, or a file it reads (e.g., the catalog). Its old result is kept and listed at the end of the run; it is only recomputed with ``--rerun-stale``.
+- **pending**: its time window is not covered by the catalog yet (see :ref:`experiment_config`).
+
+.. code-block:: console
+
+    $ floatcsep run config.yml --rerun-stale
+    $ floatcsep status config.yml
+
+``status`` only reads the ledger, so it needs no catalog, models or Docker. A new floatCSEP or pyCSEP version does not make results stale; use ``force_rerun: true`` to recompute everything.
+
+Two runs of the same experiment never write the same results at once: a second run stops with an error while the first is going. An experiment that follows a catalog as it is released (``catalog: {mode: incremental}``) can therefore be run on a schedule, e.g. weekly with ``cron``; a run with no new catalog has nothing to do.
+
+
 For more information on how to structure the configuration file, refer to the :ref:`experiment_config` section.
 
 
@@ -76,8 +97,6 @@ Staging the models can be done previous to an experiment run when dealing with s
 - Prepare the structure of the required forecast.
 - Self-discovery of existing forecasts in the filesystem.
 
- it does plot the results of an already completed experiment.
-
 .. note::
 
     This command should be executed to check if everything is present and working correctly before an official ``run`` execution.
@@ -92,7 +111,7 @@ Once the experiment has been run, you can regenerate plots for the forecasts, ca
     $ floatcsep plot <config.yml>
 
 
-The `plot` command re-loads the experiment configuration, stages the models, identifying the necessary time windows and results to plot. It does not re-run the forecasts or evaluations, but it does plot the results of an already completed experiment.
+The `plot` command re-loads the experiment configuration and reads the stored forecasts and results. It does not re-run the forecasts or evaluations, and does not download or build the models, so it needs no Docker or network access. The same holds for `export`, `view` and `serve`.
 
 .. note::
 

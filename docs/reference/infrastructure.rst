@@ -80,3 +80,22 @@ The components here are in charge of managing and executing the ``floatCSEP`` wo
    :members:
    :undoc-members:
    :show-inheritance:
+
+
+Run Ledger
+----------
+
+.. automodule:: floatcsep.infrastructure.ledger
+   :members: Ledger, run_lock
+
+Testing Space
+-------------
+
+.. automodule:: floatcsep.space
+   :members: TestingSpace, conform
+
+Configuration Schema
+--------------------
+
+.. automodule:: floatcsep.schema
+   :members: check_experiment, check_entries, check, check_types, ConfigError
