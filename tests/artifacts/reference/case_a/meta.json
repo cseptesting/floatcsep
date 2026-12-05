@@ -1,0 +1,20 @@
+{
+  "frozen": "2026-12-03T00:31:19",
+  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "exit_code": 0,
+  "commits": {},
+  "catalog": null,
+  "files": {
+    "evaluations": [
+      "results/2020-01-01_2021-01-01/evaluations/Poisson N-test_best_model.json"
+    ],
+    "forecasts": [],
+    "figures": [
+      "results/2020-01-01_2021-01-01/figures/Poisson N-test.png"
+    ],
+    "catalogs": [
+      "results/catalog.csep",
+      "results/catalog.png"
+    ]
+  }
+}

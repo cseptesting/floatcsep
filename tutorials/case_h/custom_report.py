@@ -1,5 +1,3 @@
-import os
-
 from floatcsep.postprocess.reporting import MarkdownReport
 from floatcsep.utils.helpers import timewindow2str
 
@@ -32,12 +30,8 @@ def main(experiment):
     report.add_list(objs)
 
     # Adds an input figure
-    cat_map_path = os.path.relpath(
-        experiment.registry.get_figure_key("main_catalog_map"), report_path.parent
-    )
-    cat_time_path = os.path.relpath(
-        experiment.registry.get_figure_key("main_catalog_time"), report_path.parent
-    )
+    cat_map_path = experiment.registry.get_figure_key("main_catalog_map")
+    cat_time_path = experiment.registry.get_figure_key("main_catalog_time")
     report.add_heading("Catalog", level=2)
     report.add_figure(
         f"Input catalog",
@@ -47,24 +41,18 @@ def main(experiment):
         caption=f"Evaluation catalog of {experiment.start_date}. "
         f"Earthquakes are filtered above Mw"
         f" {min(experiment.magnitudes)}.",
-        add_ext=True,
     )
 
     # Include results from Experiment
     report.add_heading("Results", level=2)
     test = experiment.tests[0]
     for model in experiment.models:
-        fig_path = os.path.relpath(
-            experiment.registry.get_figure_key(timestr, f"{test.name}_{model.name}"),
-            report_path.parent,
-        )
+        fig_path = experiment.registry.get_figure_key(timestr, f"{test.name}_{model.name}")
         report.add_figure(
             f"{test.name}: {model.name}",
             fig_path,
             level=3,
             caption="Catalog-based N-test",
-            add_ext=True,
-            width=500,
         )
 
     # Stores the report

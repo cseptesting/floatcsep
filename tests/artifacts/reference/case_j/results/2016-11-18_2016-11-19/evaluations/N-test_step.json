@@ -1,0 +1,18 @@
+{
+    "name": "Poisson N-Test",
+    "sim_name": "step",
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": [
+        0.9999999999999999,
+        1.959507541914325e-16
+    ],
+    "observed_statistic": 104,
+    "test_distribution": [
+        "poisson",
+        211.33914312942056
+    ],
+    "status": "normal",
+    "min_mw": 3.0,
+    "type": "EvaluationResult"
+}

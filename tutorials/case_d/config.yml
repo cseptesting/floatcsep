@@ -5,8 +5,8 @@ time_config:
   end_date: 2021-1-1T00:00:00
 
 region_config:
-  mag_min: 6.0
-  mag_max: 9.0
+  mag_min: 5.95
+  mag_max: 8.95
   mag_bin: 0.1
   depth_min: 0
   depth_max: 70

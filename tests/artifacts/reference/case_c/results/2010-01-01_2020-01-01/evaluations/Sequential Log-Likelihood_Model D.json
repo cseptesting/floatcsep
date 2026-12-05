@@ -1,0 +1,34 @@
+{
+    "name": "Sequential Likelihood",
+    "sim_name": "Model D",
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": 1,
+    "observed_statistic": [
+        -109.01896214661596,
+        -64.93873097662896,
+        -65.00744535329778,
+        -60.63989152611521,
+        -52.76388492803176,
+        -53.227744835105625,
+        -61.73446011725264,
+        -83.40413630488592,
+        -105.58812026607143,
+        -105.3543142435201
+    ],
+    "test_distribution": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+    ],
+    "status": "normal",
+    "min_mw": 4.0,
+    "type": "EvaluationResult"
+}

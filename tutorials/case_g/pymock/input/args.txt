@@ -1,7 +1,23 @@
-start_date = 2012-06-13T00:00:00
-end_date = 2012-06-20T00:00:00
+# pymock input arguments #
+
+## Experiment obligatory parameters. They should have a default value
+
+### Testing time window 1 day
+start_date = 2018-07-02T00:00:00
+end_date = 2018-07-03T00:00:00
 catalog = catalog.csv
-force = True
-mag_min = 3.5
-n_sims = 100
 seed = 23
+n_sims = 100
+mag_min = 4.0
+
+### Optional parameters (param: default values)
+# poisson or negbinom
+distribution = poisson
+
+#### Additional parameters to create pymock variants
+# Length (days) of the window used for the recent seismicity rate
+lookback_days = 1
+# Completeness magnitude. The input catalog must reach down to it
+mag_compl = 2.0
+# Use events above mag_compl (instead of mag_min) for the recent seismicity
+apply_mc_to_lambda = False

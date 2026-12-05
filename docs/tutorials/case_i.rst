@@ -9,7 +9,7 @@ This case uses simple mock models as examples.
 
 .. warning::
 
-   **Docker is required** to containerize models and (optionally) to run in parallel.
+   **Docker is required** to containerize the models.
    Please install Docker and complete the Linux post-installation steps if applicable.
    See :ref:`docker-install` in the Installation guide.
 
@@ -100,8 +100,8 @@ Configuration
 **Notes**
 
 - ``exp_class: td`` declares a time-dependent experiment with rolling windows of length ``horizon``.
-- ``run_mode: parallel`` enables parallel solving (if resources allow).
-- ``force_rerun: True`` forces regeneration of forecasts even if files exist.
+- ``run_mode: parallel`` runs the time windows and models in parallel, as far as the machine's CPUs and memory allow.
+- ``force_rerun: True`` recreates every forecast and evaluation on each run, even those already done.
 
 
 ``models.yml``
@@ -173,7 +173,7 @@ What happens under the hood
 1. Controller parses rolling time windows from ``start_date`` to ``end_date`` with a 7-day horizon.
 2. For each Dockerized model (``pymock``, ``pymock_slow``), the controller builds an image and launches
    containers with the appropriate inputs/arguments.
-3. Forecasts are written to each model’s ``forecasts/`` directory (or central output).
+3. Forecasts are written to each model’s ``forecasts/`` directory, with the output of each run in ``forecasts/logs/``.
 4. The **Catalog N-test** runs on the collected forecasts and generates diagnostic plots.
 
 
@@ -182,7 +182,7 @@ Outputs
 
 You should find:
 
-- Weekly gridded forecasts in each model’s ``forecasts/`` folder.
+- Weekly catalog-based forecasts in each model’s ``forecasts/`` folder.
 - N-test results (tables/JSON) in ``results/{time_window}/evaluations``.
 - Markdown and PDF reports summarizing the experiment results in ``results/report.md``.
 

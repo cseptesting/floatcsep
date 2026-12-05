@@ -1,0 +1,35 @@
+{
+  "frozen": "2026-12-04T23:54:02",
+  "floatcsep_commit": "a4c006fcbef71bf71ec3772937e27899de35c7ca",
+  "exit_code": 0,
+  "commits": {},
+  "catalog": "catalog.json",
+  "files": {
+    "evaluations": [
+      "results/2010-01-01_2012-12-31/evaluations/Poisson_S_ALM.json",
+      "results/2010-01-01_2012-12-31/evaluations/Poisson_S_MPS04.json",
+      "results/2010-01-01_2012-12-31/evaluations/Poisson_S_TripleS-CPTI.json",
+      "results/2010-01-01_2016-01-01/evaluations/Poisson_S_ALM.json",
+      "results/2010-01-01_2016-01-01/evaluations/Poisson_S_MPS04.json",
+      "results/2010-01-01_2016-01-01/evaluations/Poisson_S_TripleS-CPTI.json",
+      "results/2010-01-01_2019-01-01/evaluations/Poisson_S_ALM.json",
+      "results/2010-01-01_2019-01-01/evaluations/Poisson_S_MPS04.json",
+      "results/2010-01-01_2019-01-01/evaluations/Poisson_S_TripleS-CPTI.json",
+      "results/2010-01-01_2022-01-01/evaluations/Poisson_S_ALM.json",
+      "results/2010-01-01_2022-01-01/evaluations/Poisson_S_MPS04.json",
+      "results/2010-01-01_2022-01-01/evaluations/Poisson_S_TripleS-CPTI.json",
+      "results/2010-01-01_2022-01-01/evaluations/Sequential_LL_ALM.json",
+      "results/2010-01-01_2022-01-01/evaluations/Sequential_LL_MPS04.json",
+      "results/2010-01-01_2022-01-01/evaluations/Sequential_LL_TripleS-CPTI.json"
+    ],
+    "forecasts": [],
+    "figures": [
+      "results/2010-01-01_2022-01-01/figures/Poisson_S.png",
+      "results/2010-01-01_2022-01-01/figures/Sequential_LL.png"
+    ],
+    "catalogs": [
+      "results/catalog.json",
+      "results/catalog.png"
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+    "name": "Sequential Likelihood",
+    "sim_name": "ALM",
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": 1,
+    "observed_statistic": [
+        -130.98306974285177,
+        -144.10722575647765,
+        -228.32396425096442,
+        -245.28720460375968
+    ],
+    "test_distribution": [
+        0,
+        1,
+        2,
+        3
+    ],
+    "status": "normal",
+    "min_mw": 5.0,
+    "type": "EvaluationResult"
+}

@@ -106,7 +106,6 @@ These are functions that access a model source from a web repository.
 
     from_zenodo
     from_git
-    download_file
     check_hash
 
 
@@ -273,11 +272,47 @@ The engine routines are designed for the execution of an experiment.
    :nosignatures:
 
     Task
-    Task.run
-    Task.sign_match
-
     TaskGraph
     TaskGraph.ntasks
     TaskGraph.add
-    TaskGraph.add_dependency
     TaskGraph.run
+    TaskGraph.run_parallel
+
+
+**Run ledger**
+
+Record of the tasks of a run, which decides what is done, failed, stale or pending.
+
+.. currentmodule:: floatcsep.infrastructure.ledger
+
+.. autosummary::
+   :nosignatures:
+
+    Ledger
+    Ledger.check
+    Ledger.record
+    run_lock
+
+
+**Testing space**
+
+The testing space of an experiment, and how forecasts are fitted to it.
+
+.. currentmodule:: floatcsep.space
+
+.. autosummary::
+   :nosignatures:
+
+    TestingSpace
+    conform
+
+
+**Configuration schema**
+
+.. currentmodule:: floatcsep.schema
+
+.. autosummary::
+   :nosignatures:
+
+    check_experiment
+    check_entries

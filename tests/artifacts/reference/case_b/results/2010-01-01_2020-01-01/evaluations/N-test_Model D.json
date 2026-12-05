@@ -1,0 +1,18 @@
+{
+    "name": "Poisson N-Test",
+    "sim_name": "Model D",
+    "obs_name": null,
+    "obs_catalog_repr": "",
+    "quantile": [
+        0.0,
+        1.0
+    ],
+    "observed_statistic": 568,
+    "test_distribution": [
+        "poisson",
+        326.27592078344543
+    ],
+    "status": "normal",
+    "min_mw": 4.0,
+    "type": "EvaluationResult"
+}

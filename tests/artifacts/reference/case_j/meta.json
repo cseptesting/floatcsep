@@ -1,0 +1,36 @@
+{
+  "frozen": "2026-12-05T00:02:39",
+  "floatcsep_commit": "a4c006fcbef71bf71ec3772937e27899de35c7ca",
+  "exit_code": 0,
+  "commits": {
+    "step": "cd55885021ea2c1fb7990df04cb03ef6218d1201"
+  },
+  "catalog": null,
+  "files": {
+    "evaluations": [
+      "results/2016-11-13_2016-11-14/evaluations/N-test_step.json",
+      "results/2016-11-14_2016-11-15/evaluations/N-test_step.json",
+      "results/2016-11-15_2016-11-16/evaluations/N-test_step.json",
+      "results/2016-11-16_2016-11-17/evaluations/N-test_step.json",
+      "results/2016-11-17_2016-11-18/evaluations/N-test_step.json",
+      "results/2016-11-18_2016-11-19/evaluations/N-test_step.json",
+      "results/2016-11-19_2016-11-20/evaluations/N-test_step.json"
+    ],
+    "forecasts": [
+      "models/step/forecasts/step_2016-11-13_2016-11-14.dat",
+      "models/step/forecasts/step_2016-11-14_2016-11-15.dat",
+      "models/step/forecasts/step_2016-11-15_2016-11-16.dat",
+      "models/step/forecasts/step_2016-11-16_2016-11-17.dat",
+      "models/step/forecasts/step_2016-11-17_2016-11-18.dat",
+      "models/step/forecasts/step_2016-11-18_2016-11-19.dat",
+      "models/step/forecasts/step_2016-11-19_2016-11-20.dat"
+    ],
+    "figures": [
+      "results/2016-11-19_2016-11-20/figures/N-test.png"
+    ],
+    "catalogs": [
+      "results/catalog.csep",
+      "results/catalog.png"
+    ]
+  }
+}

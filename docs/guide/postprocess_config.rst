@@ -87,24 +87,24 @@ Most arguments of ``plot_forecast`` mimics those of :func:`~csep.utils.plots.plo
         - Flag to plot coastline. Default is True
       * - ``borders``
         - Flag to plot country borders. Default is False
-      * - ``region_border``
+      * - ``plot_region``
         - Flag to plot the forecast region border. Default is True
-      * - ``tile_scaling``
+      * - ``tile_depth``
         - Zoom level (1-12) for basemap tiles or ``auto`` for automatic scaling
-      * - ``linewidth``
-        - Line width of borders and coastlines. Default is 1.5
-      * - ``linecolor``
-        - Color of borders and coastlines. Default is ``black``
-      * - ``cmap``
+      * - ``coastline_linewidth``
+        - Line width of coastlines. Default is 1.5
+      * - ``coastline_color``
+        - Color of coastlines. Default is ``black``
+      * - ``colormap``
         - Color map for the plot. Default is ``viridis``
       * - ``clim``
         - Range of the colorbar, in ``log10`` values. Example: ``[-5, 0]``
       * - ``clabel``
         - Label for the colorbar. Default is None
-      * - ``clabel_fontsize``
-        - Font size for the colorbar label. Default is None
-      * - ``cticks_fontsize``
-        - Font size for the colorbar ticks. Default is None
+      * - ``colorbar_labelsize``
+        - Font size for the colorbar label. Default is 12
+      * - ``colorbar_ticksize``
+        - Font size for the colorbar ticks. Default is 10
       * - ``alpha``
         - Transparency level. Default is 1
       * - ``alpha_exp``
@@ -160,8 +160,8 @@ Test catalogs are automatically plotted when **floatCSEP** calculations are fini
         - List or tuple with the figure proportions. Default is [6.4, 4.8].
       * - ``title``
         - Title for the plot. Default is the catalog name.
-      * - ``title_size``
-        - Size of the title text. Default is 10.
+      * - ``title_fontsize``
+        - Size of the title text. Default is 16.
       * - ``filename``
         - File name to save the figure. Default is None.
       * - ``projection``
@@ -199,27 +199,29 @@ Test catalogs are automatically plotted when **floatCSEP** calculations are fini
         - Color for all earthquakes. Default is ``blue``.
       * - ``borders``
         - Flag to plot country borders. Default is False.
-      * - ``region_border``
-        - Flag to plot the catalog region border. Default is True.
+      * - ``plot_region``
+        - Flag to plot the catalog region border. Default is False.
       * - ``alpha``
-        - Transparency level for the earthquake scatter. Default is 1.
-      * - ``mag_scale``
-        - Scaling factor for the scatter plot based on earthquake magnitudes.
+        - Transparency level for the earthquake scatter. Default is 0.8.
+      * - ``size``, ``max_size``, ``power``
+        - Marker size of the smallest and largest events, and the exponent of the size-magnitude scaling. Defaults are 15, 300 and 3.
       * - ``legend``
         - Flag to display the legend box. Default is True.
       * - ``legend_loc``
         - Position of the legend (integer or string). Default is 'best'.
       * - ``mag_ticks``
         - List of magnitude ticks to display in the legend.
-      * - ``labelspacing``
-        - Separation between legend ticks. Default is 0.5.
-      * - ``tile_scaling``
+      * - ``legend_labelspacing``
+        - Separation between legend ticks. Default is 1.
+      * - ``tile_depth``
         - Zoom level (1-12) for basemap tiles, or ``auto`` for automatic scaling based on extent.
-      * - ``linewidth``
-        - Line width of borders and coastlines. Default is 1.5.
-      * - ``linecolor``
-        - Color of borders and coastlines. Default is ``black``.
+      * - ``coastline_linewidth``
+        - Line width of coastlines. Default is 1.5.
+      * - ``coastline_color``
+        - Color of coastlines. Default is ``black``.
 
+
+The names of these arguments follow **pyCSEP** 0.8. The older names (``cmap``, ``region_border``, ``tile_scaling``, ``linewidth``, ``linecolor``, ``cticks_fontsize``, ``clabel_fontsize``, ``title_size``, ``labelspacing``) are still accepted and renamed, with a warning.
 
 .. important::
 

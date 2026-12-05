@@ -111,7 +111,7 @@ A model file(s) or source code can be accessed from a code or data repository (i
        giturl: https://git.gfz-potsdam.de/csep/it_experiment/models/vetas.git
        repo_hash: v3.2
 
-where ``repo_hash`` refers to a given **release**, **tag** or **branch**. Alternatively, a model can be retrieved from a Zenodo repository by specifying its ID:
+where ``repo_hash`` refers to a given **release**, **tag**, **branch** or **commit** hash. Alternatively, a model can be retrieved from a Zenodo repository by specifying its ID:
 
 .. code-block:: yaml
 
@@ -174,6 +174,19 @@ Here you can find a comprehensive list of parameters used to configure models
    * - **force_build** (optional)
      - All
      - Forces the build of the model's environment (e.g., creation, dependencies installation  and source-code build)
+   * - **resources** (optional)
+     - TD
+     - CPUs and memory of a model run, e.g. ``{cpus: 2, memory: 8g}``. Without it, they are estimated from earlier runs (see :ref:`experiment_config`). For Docker models they are also set as container limits.
+   * - **reader** (optional)
+     - All
+     - A function ``module:function`` that reads the model's forecast files, in place of the parser of the file format. For gridded forecasts it returns ``(rates, region, magnitudes)``; for catalog-based forecasts, a ``CatalogForecast``.
+   * - **cache_size** (optional)
+     - All
+     - Number of parsed gridded forecast files kept in memory (default ``8``).
+
+Unknown keys, or values of the wrong type (e.g., ``build: dockr``), are an error when the experiment is read.
+
+A forecast is recomputed when the model's entry in this configuration changes, or when the version of its source changes (the files git lists in the model's folder, or the folder contents outside git, without ``input/`` and ``forecasts/``), or when its input catalog changes (see :ref:`running`).
 
 
 
@@ -296,7 +309,13 @@ Model Entrypoint
 ~~~~~~~~~~~~~~~~
 
 A model should be executed always with a shell command through a terminal. This provides flexibility to the modeler to abstract their model as convenient.
-The **func** parameter in the model configuration defines the shell command used to execute the model. This command is invoked within the environment set up by **floatCSEP**, and will be run from ``model_path`` or the entrypoint defined in the ``Dockerfile``.
+The **func** parameter in the model configuration defines the shell command used to execute the model. This command is invoked within the environment set up by **floatCSEP**.
+
+The model is always executed from ``model_path`` (``/app`` in Docker) as ``{func} {args_path}``, where ``args_path`` is the arguments file of the time window. In ``docker`` models, ``func`` replaces the image entrypoint and ``args_path`` is ``/app/input/{args_file}``. In ``parallel`` run mode, ``conda`` and ``venv`` models receive an ``args_path`` outside ``model_path``, since each time window gets its own input folder. Therefore, a model must:
+
+* read its arguments from ``args_path`` (defaulting to ``input/{args_file}`` if not given), and the dynamic input referenced therein (e.g., the input catalog) relative to the arguments file.
+* read static data (e.g., regions, background rates) from ``data/``, relative to ``model_path``.
+* write its forecasts to ``forecasts/``, relative to ``model_path``.
 
 Example ``func`` commands:
 
@@ -342,6 +361,8 @@ We distinguish **input data** versus **input arguments**. The input data is give
       seed: 23
       nsims: 1000
 
+   The values are merged in this order, later ones winning: the template ``args_file`` in the model's ``input`` folder, the ``func_kwargs`` of the model configuration, and the window dates. If ``seed`` is in ``func_kwargs``, each window gets its own seed, derived from it (or from the experiment ``seed``) and the window.
+
    Therefore, the model source-code should be at least able to dynamically read the obligatory arguments (simply the time window of the issued forecast)
 
 2. **Input Data**: Correspond to any data source outside the control of the modeler (e.g., authoritative input catalog, testing region). For now, **floatCSEP** just handles an input **catalog**, which are the events of the **main catalog** that occurred before the forecast **start_date**. By default, the input catalog contains the events within the testing magnitude range, without spatial or depth filters. The ``input_config`` option of the experiment configuration (see :ref:`experiment_config`) sets the region, magnitude range, depth range and earliest date of the input catalog, independently from the testing settings. The catalog is written by default in ``model_path/input/catalog.csv`` in the CSEP ascii format (see :doc:`pycsep:concepts/catalogs`), with a header line, as:
@@ -372,7 +393,7 @@ We distinguish **input data** versus **input arguments**. The input data is give
       {prefix}_{start-date}_{end-date}.csv
 
 
-  This ensures that forecast files are easily identified and retrieved by **floatCSEP** for further evaluation.
+  This ensures that forecast files are easily identified and retrieved by **floatCSEP** for further evaluation. An existing forecast is removed before the model runs, and a run that writes no forecast is an error. The output of each run is kept in ``forecasts/logs/``.
 
 
   .. important::

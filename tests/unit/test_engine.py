@@ -1,283 +1,228 @@
 import logging
-import unittest
 import time
+import unittest
+from concurrent.futures import ProcessPoolExecutor
 from unittest.mock import patch
-from floatcsep.infrastructure.engine import Task, TaskGraph, fmt_wall
+
+from floatcsep.infrastructure.engine import Task, TaskGraph, Profiler, fmt_wall
 
 
-class Dummy:
-    def __init__(self, name):
-        self.name = name
+class Funcs(dict):
+    """Maps task keys to callables, and runs a task by its key (the test's ``execute``)."""
 
-    def dummy_method(self, x):
-        return x
+    def add(self, graph, fn, *args, deps=(), **kwargs):
+        task = graph.add(Task(*args, **kwargs), deps)
+        self[task.key] = fn
+        return task
+
+    def __call__(self, task):
+        return self[task.key]()
+
+
+def boom():
+    raise RuntimeError("boom")
+
+
+def interrupt():
+    raise KeyboardInterrupt
+
+
+def square(task):
+    return task.kwargs["x"] ** 2
 
 
 class TestTask(unittest.TestCase):
 
-    def setUp(self):
-        self.obj = Dummy("TestObj")
-        self.task = Task(instance=self.obj, method="dummy_method", x=10)
-
-    def test_init(self):
-        self.assertEqual(self.task.obj, self.obj)
-        self.assertEqual(self.task.method, "dummy_method")
-        self.assertEqual(getattr(self.obj, self.task.method)(10), 10)
-
-    def test_sign_match(self):
-        self.assertTrue(self.task.sign_match(obj=self.obj, meth="dummy_method", kw_arg=10))
-        self.assertFalse(
-            self.task.sign_match(obj="NonMatching", meth="dummy_method", kw_arg=10)
-        )
-
-    def test___str__(self):
-        task_str = str(self.task)
-        self.assertIn("TestObj", task_str)
-        self.assertIn("dummy_method", task_str)
-        self.assertIn("10", task_str)
-
-    def test_run(
-        self,
-    ):
-        result = self.task.run()
-        self.assertEqual(result, 10)
-
-
-class TestTaskEdges(unittest.TestCase):
-    def test_str_with_list_kwargs(self):
-        d = Dummy("D")
-        other = Dummy("O1"), Dummy("O2")
-        t = Task(instance=d, method="dummy_method", items=list(other), value=5)
-        s = str(t)
-        self.assertIn("D", s)
-        self.assertIn("items", s)
-        self.assertIn("O1", s)
-        self.assertIn("O2", s)
-        self.assertIn("value", s)
-
-    def test_sign_match_by_name(self):
-        d = Dummy("MatchMe")
-        t = Task(instance=d, method="dummy_method", x=7)
-        self.assertTrue(t.sign_match(obj="MatchMe", meth="dummy_method", kw_arg=7))
-        self.assertFalse(t.sign_match(obj="Nope", meth="dummy_method", kw_arg=7))
+    def test_key_and_str(self):
+        t = Task("evaluation", model="m", window="w1", test="N-test", kwargs={"seed": 1})
+        self.assertEqual(t.key, ("evaluation", "m", "w1", "N-test"))
+        self.assertEqual(str(t), "evaluation m w1 N-test")
 
 
 class TestTaskGraph(unittest.TestCase):
 
-    def setUp(self):
-        self.graph = TaskGraph()
-        self.obj = Dummy("TestObj")
-        self.task_a = Task(instance=self.obj, method="dummy_method", x=10)
-        self.task_b = Task(instance=self.obj, method="dummy_method", x=20)
-
-    def test_init(self):
-        self.assertEqual(self.graph.ntasks, 0)
-        self.assertEqual(self.graph.name, "floatcsep.infrastructure.engine.TaskGraph")
-
     def test_add(self):
-        self.graph.add(self.task_a)
-        self.assertIn(self.task_a, self.graph.tasks)
-        self.assertEqual(self.graph.ntasks, 1)
-
-    def test_add_dependency(self):
-        self.graph.add(self.task_a)
-        self.graph.add(self.task_b)
-        self.graph.add_dependency(
-            self.task_b, dep_inst=self.obj, dep_meth="dummy_method", dkw=10
-        )
-        self.assertIn(self.task_a, self.graph.tasks[self.task_b])
-
-    def test_run(self):
-        self.graph.add(self.task_a)
-        self.graph.run()
-
-
-class Sleeper:
-    def __init__(self, name):
-        self.name = name
-
-    def sleep(self, secs):
-        time.sleep(secs)
-        return secs
-
-
-class TestGraphParallel(unittest.TestCase):
-    def test_parallel_concurrency(self):
         g = TaskGraph()
-        s = Sleeper("S")
-        for _ in range(6):
-            g.add(Task(s, "sleep", secs=0.2))
+        a = g.add(Task("test_catalog", window="w1"))
+        g.add(Task("forecast", model="m", window="w1"), [a.key, a.key])
+        self.assertEqual(g.ntasks, 2)
+        self.assertEqual(g.deps[("forecast", "m", "w1", None)], [a.key])
 
+    def test_add_duplicate_raises(self):
+        g = TaskGraph()
+        g.add(Task("test_catalog", window="w1"))
+        with self.assertRaises(KeyError):
+            g.add(Task("test_catalog", window="w1"))
+
+    def test_add_unknown_dependency_raises(self):
+        g = TaskGraph()
+        with self.assertRaisesRegex(KeyError, "unknown"):
+            g.add(Task("forecast", model="m", window="w1"), [("test_catalog", None, "w1", None)])
+
+    def test_parallel_concurrency(self):
+        g, f = TaskGraph(), Funcs()
+        for i in range(6):
+            f.add(g, lambda: time.sleep(0.2), "other", window=str(i))
         t0 = time.perf_counter()
-        g.run_parallel(max_workers=6)
-        dt = time.perf_counter() - t0
+        g.run_parallel(f, max_workers=6)
+        self.assertLess(time.perf_counter() - t0, 0.8)
 
-        self.assertLess(dt, 0.8)
+    def test_parallel_runs_dependency_first(self):
+        calls = []
+        g, f = TaskGraph(), Funcs()
+        a = f.add(g, lambda: calls.append("a"), "test_catalog", window="w1")
+        f.add(g, lambda: calls.append("b"), "forecast", model="m", window="w1", deps=[a.key])
+        g.run_parallel(f, max_workers=2)
+        self.assertEqual(calls, ["a", "b"])
+
+    def test_process_pool(self):
+        g = TaskGraph()
+        for x in range(4):
+            g.add(Task("other", window=str(x), kwargs={"x": x}))
+        with ProcessPoolExecutor(2) as pool:
+            g.run_parallel(square, max_workers=2, pool=pool)
+        self.assertEqual(g.failed, {})
+
+    def test_resource_budget(self):
+        live, peak = [0], [0]
+
+        def work():
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            live[0] -= 1
+
+        g, f = TaskGraph(), Funcs()
+        for i in range(4):
+            f.add(g, work, "forecast", model=str(i), cpus=2)
+        f.add(g, work, "forecast", model="big", cpus=8)
+        g.run_parallel(f, max_workers=8, cpus=4)
+        self.assertEqual(peak[0], 2)
+        self.assertEqual(g.failed, {})
 
 
-class KO:
-    def __init__(self, name):
-        self.name = name
+class TestAdaptiveDispatch(unittest.TestCase):
 
-    def boom(self):
-        raise KeyboardInterrupt
+    def test_unknown_estimate_runs_alone(self):
+        live, peak = [0], [0]
+
+        def work():
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            live[0] -= 1
+
+        g, f = TaskGraph(), Funcs()
+        for i in range(4):
+            f.add(g, work, "forecast", model=str(i))
+        g.run_parallel(f, max_workers=4, cpus=4, estimate=lambda t: None)
+        self.assertEqual(peak[0], 1)
+
+    def test_memory_budget(self):
+        live, peak = [0], [0]
+
+        def work():
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            time.sleep(0.05)
+            live[0] -= 1
+
+        g, f = TaskGraph(), Funcs()
+        for i in range(4):
+            f.add(g, work, "forecast", model=str(i))
+        g.run_parallel(f, max_workers=4, cpus=8, memory=10 << 30,
+                       estimate=lambda t: (1, 4 << 30))
+        self.assertEqual(peak[0], 2)
+
+    def test_out_of_memory_retried_alone(self):
+        calls = []
+
+        def oom():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("[m] Container abc exited with code 137:\nKilled")
+
+        g, f = TaskGraph(), Funcs()
+        f.add(g, oom, "forecast", model="m")
+        g.run_parallel(f, max_workers=2)
+        self.assertEqual((len(calls), g.failed), (2, {}))
+
+
+class TestFailureHandling(unittest.TestCase):
+
+    def build(self):
+        self.calls = []
+        g, self.f = TaskGraph(), Funcs()
+        bad = self.f.add(g, boom, "forecast", model="bad", window="w1")
+        self.f.add(g, lambda: self.calls.append("child"), "evaluation", "bad", "w1", "T", deps=[bad.key])
+        self.f.add(g, lambda: self.calls.append("other"), "forecast", model="good", window="w2")
+        return g
+
+    def check(self, g):
+        fail, child, other = g.tasks
+        self.assertIsInstance(g.failed[fail], RuntimeError)
+        self.assertIn("skipped", g.failed[child])
+        self.assertNotIn(other, g.failed)
+        self.assertEqual(self.calls, ["other"])
+
+    def test_sequential(self):
+        g = self.build()
+        g.run(self.f)
+        self.check(g)
+
+    def test_parallel(self):
+        g = self.build()
+        g.run_parallel(self.f, max_workers=1)
+        self.check(g)
 
 
 class TestInterrupt(unittest.TestCase):
+
     @patch("floatcsep.infrastructure.engine.os._exit")
     @patch("floatcsep.infrastructure.engine.DockerManager.kill_containers")
-    def test_keyboard_interrupt_triggers_cleanup(self, mock_kill, mock_exit):
-        g = TaskGraph()
-        k = KO("K")
-        g.add(Task(k, "boom"))
-        g.run()
-
+    def test_sequential(self, mock_kill, mock_exit):
+        g, f = TaskGraph(), Funcs()
+        f.add(g, interrupt, "other")
+        g.run(f)
         mock_kill.assert_called_once_with(label_key="model_timewindow")
-        mock_exit.assert_called_once()
+        self.assertEqual(mock_exit.call_args[0][0], 130)
+
+    @patch("floatcsep.infrastructure.engine.os._exit")
+    @patch("floatcsep.infrastructure.engine.DockerManager.kill_containers")
+    def test_parallel(self, mock_kill, mock_exit):
+        g, f = TaskGraph(), Funcs()
+        f.add(g, interrupt, "other")
+        g.run_parallel(f, max_workers=1)
+        mock_kill.assert_called_once_with(label_key="model_timewindow")
         self.assertEqual(mock_exit.call_args[0][0], 130)
 
 
-class TestDependencies(unittest.TestCase):
-    def test_add_dependency_wires(self):
-        g = TaskGraph()
-        d = Dummy("D")
-        a = Task(d, "f", x=1)
-        b = Task(d, "f", x=2)
-        g.add(a)
-        g.add(b)
-        g.add_dependency(b, dep_inst=d, dep_meth="f", dkw=1)
-        indegree, dependents = g._build_dependency_maps()
-        self.assertIn(b, dependents[a])
-        self.assertEqual(indegree[a], 0)
-        self.assertEqual(indegree[b], 1)
+class TestProfiler(unittest.TestCase):
 
+    def test_groups(self):
+        self.assertEqual(Profiler.group_for(Task("forecast", model="STEP")), "Forecasts / STEP")
+        self.assertEqual(Profiler.group_for(Task("input_catalog")), "Catalogs")
+        self.assertEqual(Profiler.group_for(Task("evaluation")), "Evaluations")
+        self.assertEqual(Profiler.group_for(Task("other")), "Other")
 
-class Boom:
-    def __init__(self, name):
-        self.name = name
-
-    def fail(self):
-        raise RuntimeError("boom")
-
-
-class DepObj:
-    def __init__(self, name):
-        self.name = name
-
-    def ok(self):
-        return "ok"
-
-
-class KIBoom:
-    def __init__(self, name):
-        self.name = name
-
-    def ki(self):
-        raise KeyboardInterrupt
-
-
-class TestParallelExceptionPath(unittest.TestCase):
-    def test_parallel_logs_exception_and_continues(self):
-        g = TaskGraph()
-        good = DepObj("Good")
-        bad = Boom("Bad")
-        g.add(Task(bad, "fail"))
-        g.add(Task(good, "ok"))
-        g.run_parallel(max_workers=2)
-
-
-class TestParallelDependencyRelease(unittest.TestCase):
-    def test_dependency_release_and_backfill_submit(self):
-        g = TaskGraph()
-        obj = DepObj("Dep")
-
-        a = Task(obj, "ok")
-        b = Task(obj, "ok")
-        g.add(a)
-        g.add(b)
-        g.add_dependency(b, dep_inst=obj, dep_meth="ok", dkw=None)
-        g.run_parallel(max_workers=1)
-
-
-class TestParallelKeyboardInterrupt(unittest.TestCase):
-    @patch("floatcsep.infrastructure.engine.os._exit")
-    @patch("floatcsep.infrastructure.engine.DockerManager.kill_containers")
-    def test_keyboard_interrupt_triggers_cleanup_parallel(self, mock_kill, mock_exit):
-        g = TaskGraph()
-        ki = KIBoom("KI")
-        g.add(Task(ki, "ki"))
-
-        g.run_parallel(max_workers=1)
-
-        mock_kill.assert_called_once_with(label_key="model_timewindow")
-        mock_exit.assert_called_once()
-        self.assertEqual(mock_exit.call_args[0][0], 130)
-
-
-class CatalogRepository:
-    def __init__(self):
-        self.name = "CatRepo"
-
-    def t(self):
-        time.sleep(0.01)
-
-
-class Model:
-    def __init__(self, name):
-        self.name = name
-
-    def t(self):
-        time.sleep(0.01)
-
-
-class Evaluation:
-    def __init__(self):
-        self.name = "Eval"
-
-    def t(self):
-        time.sleep(0.01)
-
-
-class TestProfilerDebugBreakdown(unittest.TestCase):
-    def test_profiler_debug_breakdown_emits(self):
+    def test_debug_breakdown(self):
         logger = logging.getLogger("floatLogger")
         old = logger.level
         logger.setLevel(logging.DEBUG)
         try:
-            g = TaskGraph()
-            g.add(Task(CatalogRepository(), "t"))
-            g.add(Task(Model("STEP"), "t"))
-            g.add(Task(Evaluation(), "t"))
-            g.run()
-
+            g, f = TaskGraph(), Funcs()
+            f.add(g, lambda: None, "test_catalog")
+            f.add(g, lambda: None, "forecast", model="STEP")
+            g.run(f)
         finally:
             logger.setLevel(old)
 
 
-class Weird:
-    def __init__(self):
-        self.name = "Weird"
-
-    def t(self):
-        return 42
-
-
-class TestGroupForOther(unittest.TestCase):
-    def test_group_for_other_branch(self):
-        g = TaskGraph()
-        g.profiler.begin("Serial", 1)
-        g._run_task(Task(Weird(), "t"))
-        g.profiler.end()
-
-
 class TestFmtWall(unittest.TestCase):
-    def test_fmt_wall_seconds(self):
+
+    def test_fmt_wall(self):
         self.assertIn("5.00s", fmt_wall(5.0))
-
-    def test_fmt_wall_minutes(self):
         self.assertIn("1m", fmt_wall(75.0))
-
-    def test_fmt_wall_hours(self):
         self.assertIn("1h", fmt_wall(3700.0))
 
 

@@ -1,0 +1,43 @@
+{
+  "frozen": "2026-12-03T00:35:07",
+  "floatcsep_commit": "88faf284eda2c3a1c8cfde39675d2bbf0d6799e7",
+  "exit_code": 0,
+  "commits": {},
+  "catalog": null,
+  "files": {
+    "evaluations": [
+      "results/2016-11-14_2016-11-15/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-14_2016-11-15/evaluations/Catalog_S-test_etas.json",
+      "results/2016-11-15_2016-11-16/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-15_2016-11-16/evaluations/Catalog_S-test_etas.json",
+      "results/2016-11-16_2016-11-17/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-16_2016-11-17/evaluations/Catalog_S-test_etas.json",
+      "results/2016-11-17_2016-11-18/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-17_2016-11-18/evaluations/Catalog_S-test_etas.json",
+      "results/2016-11-18_2016-11-19/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-18_2016-11-19/evaluations/Catalog_S-test_etas.json",
+      "results/2016-11-19_2016-11-20/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-19_2016-11-20/evaluations/Catalog_S-test_etas.json",
+      "results/2016-11-20_2016-11-21/evaluations/Catalog_N-test_etas.json",
+      "results/2016-11-20_2016-11-21/evaluations/Catalog_S-test_etas.json"
+    ],
+    "forecasts": [
+      "etas/forecasts/etas_2016-11-14_2016-11-15.csv",
+      "etas/forecasts/etas_2016-11-15_2016-11-16.csv",
+      "etas/forecasts/etas_2016-11-16_2016-11-17.csv",
+      "etas/forecasts/etas_2016-11-17_2016-11-18.csv",
+      "etas/forecasts/etas_2016-11-18_2016-11-19.csv",
+      "etas/forecasts/etas_2016-11-19_2016-11-20.csv",
+      "etas/forecasts/etas_2016-11-20_2016-11-21.csv"
+    ],
+    "figures": [
+      "results/2016-11-20_2016-11-21/figures/Catalog_N-test.png",
+      "results/2016-11-20_2016-11-21/figures/Catalog_N-test_etas.png",
+      "results/2016-11-20_2016-11-21/figures/Catalog_S-test.png"
+    ],
+    "catalogs": [
+      "results/catalog.json",
+      "results/catalog.png"
+    ]
+  }
+}

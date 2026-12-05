@@ -6,7 +6,8 @@ from unittest.mock import patch, MagicMock
 import numpy
 from unittest import TestCase
 from datetime import datetime
-from floatcsep.experiment import Experiment
+from floatcsep.experiment import Experiment, plan_tasks
+from floatcsep.evaluation import Evaluation
 from floatcsep.model import TimeDependentModel
 from csep.core import poisson_evaluations
 
@@ -229,6 +230,7 @@ class TestExperiment(TestCase):
             #     cat = CSEPCatalog.load_json(file_.name)
             #     numpy.testing.assert_equal(1609455600000, cat.data[0][1])
 
+    @patch("floatcsep.experiment.Ledger", return_value=None)
     @patch("floatcsep.experiment.log_results_tree")
     @patch("floatcsep.experiment.log_models_tree")
     @patch.object(Experiment, "set_tree")
@@ -244,36 +246,172 @@ class TestExperiment(TestCase):
         models = []
         for name in ("a", "b"):
             m = MagicMock(spec=TimeDependentModel)
-            m.name = name
+            m.name, m.func, m.registry = name, "run", MagicMock()
             models.append(m)
         exp.models = models
+        exp.registry = MagicMock()
         exp.set_tasks()
 
-        tasks = list(exp.task_graph.tasks)
-        order = [(t.method, t.kwargs["tstring"], getattr(t.obj, "name", None)) for t in tasks]
         w1, w2 = "2020-01-01_2020-01-02", "2020-01-02_2020-01-03"
-        cat = exp.catalog_repo.name
         self.assertEqual(
             [
-                ("set_test_cats", w1, cat),
-                ("set_input_cats", w1, cat),
-                ("create_forecast", w1, "a"),
-                ("create_forecast", w1, "b"),
-                ("set_test_cats", w2, cat),
-                ("set_input_cats", w2, cat),
-                ("create_forecast", w2, "a"),
-                ("create_forecast", w2, "b"),
+                ("catalog", None, None, None),
+                ("test_catalog", None, w1, None),
+                ("input_catalog", None, w1, None),
+                ("forecast", "a", w1, None),
+                ("forecast", "b", w1, None),
+                ("test_catalog", None, w2, None),
+                ("input_catalog", None, w2, None),
+                ("forecast", "a", w2, None),
+                ("forecast", "b", w2, None),
             ],
-            order,
+            list(exp.task_graph.tasks),
         )
-        for task, deps in exp.task_graph.tasks.items():
-            if task.method != "create_forecast":
-                continue
-            win = task.kwargs["tstring"]
-            self.assertEqual(
-                {("set_test_cats", win), ("set_input_cats", win)},
-                {(d.method, d.kwargs["tstring"]) for d in deps},
-            )
+        for (kind, _, win, _), deps in exp.task_graph.deps.items():
+            if kind == "forecast":
+                self.assertEqual([("input_catalog", None, win, None)], deps)
+
+    @patch("floatcsep.experiment.Ledger", return_value=None)
+    def test_run_raises_after_all_tasks(self, *args):
+        exp = Experiment(
+            start_date=datetime(2020, 1, 1),
+            end_date=datetime(2020, 1, 3),
+            horizon="1days",
+            exp_class="td",
+            **_region_config,
+            catalog=_cat,
+        )
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.func, m.registry = "a", "run", MagicMock()
+        m.create_forecast.side_effect = [RuntimeError("model crashed"), None]
+        exp.models = [m]
+        exp.catalog_repo = MagicMock()
+        exp.catalog_repo.coverage = None
+        exp.registry = MagicMock()
+        exp.set_tasks()
+
+        with patch("floatcsep.experiment.log_models_tree"), patch(
+            "floatcsep.experiment.log_results_tree"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "1 of 7 tasks failed"):
+                exp.run()
+        self.assertEqual(m.create_forecast.call_count, 2)
+
+    def test_plan_tasks_evaluations(self):
+        w = ["w1", "w2"]
+        models = []
+        for name in ("a", "b"):
+            m = MagicMock(spec=TimeDependentModel)
+            m.name, m.registry, m.func_kwargs = name, MagicMock(), {}
+            models.append(m)
+        tests = []
+        for name, type_, ref in (
+            ("N", "consistency", None),
+            ("T", "comparative", "b"),
+            ("S", "sequential", None),
+            ("SI", "sequential_comparative", "b"),
+            ("B", "batch", None),
+        ):
+            t = MagicMock(spec=Evaluation)
+            t.name, t.type, t.ref_model = name, type_, ref
+            t.takes_seed, t.func_kwargs = True, {}
+            t.fingerprint.return_value = {}
+            tests.append(t)
+        g = plan_tasks(w, models, tests, MagicMock(), td=False)
+
+        def fc(m, w_):
+            return "forecast", m, w_, None
+
+        def cat(w_):
+            return "test_catalog", None, w_, None
+
+        d = g.deps
+        self.assertEqual(d[("evaluation", "a", "w2", "N")], [fc("a", "w2"), cat("w2")])
+        self.assertEqual(d[("evaluation", "a", "w1", "T")], [fc("a", "w1"), fc("b", "w1"), cat("w1")])
+        self.assertEqual(d[("evaluation", "b", "w1", "T")], [fc("b", "w1"), cat("w1")])
+        self.assertEqual(
+            d[("evaluation", "a", "w2", "S")], [fc("a", "w1"), fc("a", "w2"), cat("w1"), cat("w2")]
+        )
+        self.assertEqual(len(d[("evaluation", "a", "w2", "SI")]), 6)
+        self.assertEqual(d[("evaluation", "b", "w2", "B")], [fc("a", "w2"), fc("b", "w2"), cat("w2")])
+        self.assertEqual(g.ntasks, 2 + 4 + 4 + 4 + 2 + 2 + 2)
+        self.assertNotIn("seed", g.tasks[("evaluation", "a", "w2", "N")].kwargs)
+
+    def test_plan_tasks_groups_tests_by_window_and_model(self):
+        models = []
+        for name in ("a", "b"):
+            m = MagicMock(spec=TimeDependentModel)
+            m.name, m.registry, m.func_kwargs = name, MagicMock(), {}
+            models.append(m)
+        tests = []
+        for name in ("N", "S"):
+            t = MagicMock(spec=Evaluation)
+            t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = name, "consistency", None, False, {}
+            t.fingerprint.return_value = {}
+            tests.append(t)
+        g = plan_tasks(["w1", "w2"], models, tests, MagicMock())
+        evals = [k[1:] for k in g.tasks if k[0] == "evaluation"]
+        self.assertEqual(evals[:4], [("a", "w1", "N"), ("a", "w1", "S"), ("b", "w1", "N"), ("b", "w1", "S")])
+
+    def test_plan_tasks_pending(self):
+        import datetime as dt
+
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.registry, m.func_kwargs = "a", MagicMock(), {}
+        t = MagicMock(spec=Evaluation)
+        t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = "N", "consistency", None, False, {}
+        t.fingerprint.return_value = {}
+        w = ["2020-01-01_2020-01-02", "2020-01-02_2020-01-03"]
+        m.func = "run"
+        g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=dt.datetime(2020, 1, 2, 12))
+        self.assertIn(("evaluation", "a", w[0], "N"), g.tasks)
+        self.assertIn(("forecast", "a", w[1], None), g.tasks)
+        self.assertEqual(
+            g.pending, [("test_catalog", None, w[1], None), ("evaluation", "a", w[1], "N")]
+        )
+        g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=dt.datetime(2020, 1, 1, 12))
+        self.assertNotIn(("forecast", "a", w[1], None), g.tasks)
+        self.assertIn(("input_catalog", None, w[1], None), g.pending)
+
+    def test_estimate(self):
+        exp = Experiment.__new__(Experiment)
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.func, m.resources = "etas", "run", None
+        m.input_size.return_value = 100
+        exp.models = [m]
+        exp.ledger = MagicMock()
+        task = MagicMock(kind="forecast", model="etas", window="w")
+        exp.ledger.history.return_value = []
+        self.assertIsNone(exp.estimate(task))
+        exp.ledger.history.return_value = [
+            {"n_input": 90, "peak_memory": 1000, "cpu": 2.0},
+            {"n_input": 1000, "peak_memory": 9000, "cpu": 2.0},
+        ]
+        self.assertEqual(exp.estimate(task), (2.0, 1200))
+        m.input_size.return_value = 5000
+        self.assertEqual(exp.estimate(task), (2.0, int(9000 * 5 * 1.2)))
+        m.input_size.return_value = 10
+        self.assertEqual(exp.estimate(task), (2.0, 1200))
+        m.resources = {"cpus": 3, "memory": "1g"}
+        self.assertEqual(exp.estimate(task), (3.0, 1 << 30))
+        self.assertEqual(exp.estimate(MagicMock(kind="evaluation")), (1.0, 0))
+
+    def test_plan_tasks_seeds(self):
+        m = MagicMock(spec=TimeDependentModel)
+        m.name, m.registry, m.func, m.func_kwargs = "a", MagicMock(), "run", {"seed": True}
+        m.fingerprint.return_value = {}
+        t = MagicMock(spec=Evaluation)
+        t.name, t.type, t.ref_model, t.takes_seed, t.func_kwargs = "N", "consistency", None, True, {}
+        t.fingerprint.return_value = {}
+        g = plan_tasks(["w1", "w2"], [m], [t], MagicMock(), seed=23)
+        seeds = [g.tasks[k].kwargs["seed"] for k in g.tasks if k[0] in ("forecast", "evaluation")]
+        self.assertEqual(len(set(seeds)), 4)
+        self.assertEqual(g.tasks[("forecast", "a", "w1", None)].spec["seed"], seeds[0])
+        g2 = plan_tasks(["w1", "w2"], [m], [t], MagicMock(), seed=23)
+        self.assertEqual(seeds, [g2.tasks[k].kwargs["seed"] for k in g2.tasks if "seed" in g2.tasks[k].kwargs])
+        t.func_kwargs = {"seed": 5}
+        g3 = plan_tasks(["w1"], [m], [t], MagicMock(), seed=23)
+        self.assertNotEqual(g3.tasks[("evaluation", "a", "w1", "N")].kwargs["seed"], seeds[1])
 
     @classmethod
     def tearDownClass(cls) -> None:

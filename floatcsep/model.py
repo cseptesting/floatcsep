@@ -1,20 +1,27 @@
 import json
 import logging
 import os
+import shlex
 import shutil
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
-from typing import List, Callable, Union, Sequence
+from typing import List, Callable, Union, Sequence, Optional
 
 import yaml
 from csep.core.forecasts import GriddedForecast, CatalogForecast
 
-from floatcsep.infrastructure.environments import EnvironmentFactory
+from floatcsep.infrastructure.environments import EnvironmentFactory, DockerManager
 from floatcsep.infrastructure.registries import ModelRegistry
 from floatcsep.infrastructure.repositories import ForecastRepository, GriddedForecastRepository
+from floatcsep.space import conform
 from floatcsep.utils.accessors import from_zenodo, from_git
-from floatcsep.utils.helpers import timewindow2str, str2timewindow, parse_nested_dicts
+from floatcsep.utils.helpers import (
+    timewindow2str,
+    str2timewindow,
+    parse_nested_dicts,
+    source_version,
+)
 
 log = logging.getLogger("floatLogger")
 
@@ -79,7 +86,25 @@ class Model(ABC):
         """Retrieves the model from a web repository"""
         pass
 
-    def as_dict(self, excluded=("name", "repository", "workdir", "environment")):
+    @property
+    def config(self) -> dict:
+        """The model's entry in the models configuration, without machine-specific paths."""
+        cfg = self.__dict__.get("_config") or {}
+        return {k: v for k, v in cfg.items() if k not in ("workdir", "resources")}
+
+    def conform(self, forecast, tstring: Union[str, list]):
+        """Fits a forecast (or list of) to the experiment's testing space, if one is set."""
+        space = self.__dict__.get("space")
+        if space is None:
+            return forecast
+        if isinstance(tstring, str):
+            return conform(forecast, space, tstring)
+        return [conform(f, space, t) for f, t in zip(forecast, tstring)]
+
+    def as_dict(
+        self,
+        excluded=("name", "repository", "workdir", "environment", "space", "reuse_forecast"),
+    ):
         """
         Returns:
             Dictionary with relevant attributes. Model can be re-instantiated from this dict
@@ -113,11 +138,15 @@ class Model(ABC):
         """
 
         if "name" in record.keys():
-            return cls(**record)
+            model = cls(**record)
+            model._config = {k: v for k, v in record.items() if k != "name"}
+            return model
         elif len(record) != 1:
             raise IndexError("A single model has not been passed")
         name = next(iter(record))
-        return cls(name=name, **record[name], **kwargs)
+        model = cls(name=name, **record[name], **kwargs)
+        model._config = dict(record[name])
+        return model
 
     @classmethod
     def factory(cls, model_cfg: dict) -> "Model":
@@ -171,16 +200,19 @@ class TimeIndependentModel(Model):
             self.registry, model_class=self.__class__.__name__, **kwargs
         )
 
-    def stage(self, time_windows: Sequence[Sequence[datetime]] = None, **kwargs) -> None:
+    def stage(
+        self, time_windows: Sequence[Sequence[datetime]] = None, build: bool = True, **kwargs
+    ) -> None:
         """
         Acquire the forecast data if it is not in the file system. Sets the paths internally
         (or database pointers) to the forecast data.
 
         Args:
             time_windows (list): time_windows that the forecast data represents.
+            build (bool): If False, only the paths are set, nothing is downloaded.
         """
 
-        if self.force_stage or not self.registry.file_exists("path"):
+        if build and (self.force_stage or not self.registry.file_exists("path")):
             os.makedirs(self.registry.dir, exist_ok=True)
             self.get_source()  # now the TI version above
 
@@ -224,11 +256,18 @@ class TimeIndependentModel(Model):
     def get_forecast(
         self, tstring: Union[str, list] = None, region=None
     ) -> Union[GriddedForecast, List[GriddedForecast]]:
-        """Wrapper that just returns a forecast when requested."""
-
-        return self.repository.load_forecast(
+        """
+        Returns the forecast of a time window (or a list of windows), fitted to the
+        experiment's testing space (see :func:`~floatcsep.space.conform`).
+        """
+        fc = self.repository.load_forecast(
             tstring, name=self.name, region=region, forecast_unit=self.forecast_unit
         )
+        return self.conform(fc, tstring)
+
+    def fingerprint(self) -> dict:
+        """The model's configuration entry, hashed by the run ledger."""
+        return {"config": self.config}
 
     def create_forecast(self, tstring: str, **kwargs) -> None:
         """
@@ -299,7 +338,12 @@ class TimeDependentModel(Model):
             )
 
     def stage(
-        self, time_windows=None, run_mode="sequential", stage_dir="results", run_id="run"
+        self,
+        time_windows=None,
+        run_mode="sequential",
+        stage_dir="results",
+        run_id="run",
+        build: bool = True,
     ) -> None:
         """
         Retrieve model artifacts and Set up its interface with the experiment.
@@ -309,6 +353,8 @@ class TimeDependentModel(Model):
         3) Prepares the registry tree: filepaths/keys corresponding to existing forecasts
            and those to be generated, as well as input catalog and arguments file.
 
+        With ``build=False`` only step 3 is done, which is enough to read stored forecasts
+        (e.g. to plot or export results), with no clone, download, environment or Docker.
         """
         need_source = (
                 self.force_stage
@@ -316,11 +362,11 @@ class TimeDependentModel(Model):
                 or (self.registry.path.is_dir() and not any(self.registry.path.iterdir()))
         )
 
-        if need_source:
+        if build and need_source:
             os.makedirs(self.registry.dir, exist_ok=True)
             self.get_source(self.zenodo_id, self.giturl, branch=self.repo_hash)
 
-        if hasattr(self, "environment"):
+        if build and hasattr(self, "environment"):
             self.environment.create_environment(force=self.force_build)
 
         self.registry.build_tree(
@@ -364,6 +410,17 @@ class TimeDependentModel(Model):
         if not target_dir.exists() or not target_dir.is_dir():
             raise FileNotFoundError(f"Expected TD model directory at: {target_dir}")
 
+    def fingerprint(self) -> dict:
+        """
+        What defines the model's forecasts, hashed by the run ledger: its configuration entry
+        and, for a model run from source, the version of the source (see
+        :func:`~floatcsep.utils.helpers.source_version`). The forecast also depends on the
+        files it reads (its input catalog), which the ledger adds.
+        """
+        if not self.func:
+            return {"config": self.config}
+        return {"config": self.config, "source": source_version(self.registry.path)}
+
     def get_forecast(
         self, tstring: Union[str, list] = None, region=None
     ) -> Union[GriddedForecast, CatalogForecast, List[GriddedForecast], List[CatalogForecast]]:
@@ -386,15 +443,34 @@ class TimeDependentModel(Model):
             For catalog-based forecasts, the number of synthetic catalogs is taken from
             ``func_kwargs['n_sims']`` (or a model-level ``n_sims``). Without it, pyCSEP infers it from the largest
             ``catalog_id`` in the file, which misses trailing empty catalogs.
-        """
-        if isinstance(self.repository, GriddedForecastRepository):
-            return self.repository.load_forecast(tstring, name=self.name, region=region)
-        n_sims = self.func_kwargs.get("n_sims") or self.__dict__.get("n_sims")
-        return self.repository.load_forecast(
-            tstring, name=self.name, region=region, n_sims=n_sims
-        )
 
-    def create_forecast(self, tstring: str, **kwargs) -> None:
+            With ``reuse_forecast`` set (by the experiment, when tasks of one model do not run
+            at the same time in a process), the last catalog forecast read is kept, so the tests
+            of one window read and bin the file once.
+        """
+        reuse = self.__dict__.get("reuse_forecast") and isinstance(tstring, str)
+        if reuse and self.__dict__.get("_last", (None,))[0] == tstring:
+            fc = self._last[1]
+            fc._event_counts = []  # pyCSEP <= 0.8.1 adds the counts of every pass
+            return fc
+        if isinstance(self.repository, GriddedForecastRepository):
+            fc = self.repository.load_forecast(
+                tstring,
+                name=self.name,
+                region=region,
+                forecast_unit=self.__dict__.get("forecast_unit"),
+            )
+        else:
+            n_sims = self.func_kwargs.get("n_sims") or self.__dict__.get("n_sims")
+            fc = self.repository.load_forecast(
+                tstring, name=self.name, region=region, n_sims=n_sims
+            )
+        fc = self.conform(fc, tstring)
+        if reuse and not isinstance(self.repository, GriddedForecastRepository):
+            self._last = (tstring, fc)
+        return fc
+
+    def create_forecast(self, tstring: str, **kwargs) -> Optional[dict]:
         """
         Creates a forecast from the model source and a given time window.
 
@@ -407,16 +483,31 @@ class TimeDependentModel(Model):
         Args:
             tstring: String representing the start and end of the forecast,
                 formatted as 'YY1-MM1-DD1_YY2-MM2-DD2'.
-            **kwargs:
+            **kwargs: ``force`` reruns the model even if the forecast exists. The others
+                are written to the args file.
+
+        Returns:
+            The run record of the environment (exit code, duration, log file and, for
+            Docker, the image digest), or None if the model was not run. The model output is
+            kept in ``forecasts/logs``. An existing forecast is removed before the run, and a
+            run that writes no forecast raises.
         """
         start_date, end_date = str2timewindow(tstring)
+        force = kwargs.pop("force", False)
+        seed = kwargs.pop("seed", None)
 
-        # Model src is a func or binary
-        if not kwargs.get("force") and self.registry.forecast_exists(tstring):
+        if not self.func:
+            if not self.registry.forecast_exists(tstring):
+                raise FileNotFoundError(
+                    f"Forecast of {self.name} for {tstring} not found at"
+                    f" {self.registry.get_forecast_key(tstring)}"
+                )
+            return
+        if not force and self.registry.forecast_exists(tstring):
             log.info(f"Forecast for {tstring} of model {self.name} already exists")
             return
 
-        self.prepare_args(start_date, end_date, **kwargs)
+        self.prepare_args(start_date, end_date, seed=seed, **kwargs)
         self.prepare_extra_input(start_date, end_date, **kwargs)
 
         log.info(
@@ -426,14 +517,41 @@ class TimeDependentModel(Model):
         input_dir = self.registry.get_input_dir(tstring)
         forecast_dir = self.registry.get_forecast_dir()
         run_label = f"{self.name}_{tstring}"
-        self.environment.run_command(
-            command=f"{self.func}",
+        args_path = Path(self.registry.get_args_key(tstring))
+        if isinstance(self.environment, DockerManager):
+            args_path = Path("/app/input", args_path.name)
+        command = f"{self.func} {shlex.quote(args_path.as_posix())}"
+        fc_path = Path(self.registry.get_forecast_key(tstring))
+        fc_path.unlink(missing_ok=True)
+        log_file = Path(forecast_dir, "logs", f"{fc_path.stem}.log")
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        res = self.__dict__.get("resources") or {}
+        record = self.environment.run_command(
+            command=command,
             run_label=run_label,
             input_volume=input_dir,
             forecast_volume=forecast_dir,
+            mem_limit=res.get("memory"),
+            cpus=res.get("cpus"),
+            log_file=log_file,
         )
+        if not fc_path.is_file() or fc_path.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"{self.name} ran for {tstring} but wrote no forecast at {fc_path}"
+                f" (log: {log_file})"
+            )
+        record["n_input"] = self.input_size(tstring)
+        return record
 
-    def prepare_args(self, start: datetime, end: datetime, **kwargs) -> None:
+    def input_size(self, tstring: str) -> int:
+        """Number of events in the input catalog of a window (0 if it has none)."""
+        try:
+            with open(self.registry.get_input_catalog_key(tstring)) as f:
+                return max(sum(1 for _ in f) - 1, 0)
+        except (OSError, KeyError, TypeError):
+            return 0
+
+    def prepare_args(self, start: datetime, end: datetime, seed: int = None, **kwargs) -> None:
         """
         When the model is a source code, the args file is a plain text file with the required
         input arguments. At minimum, it consists of the start and end of the forecast
@@ -445,6 +563,10 @@ class TimeDependentModel(Model):
             end: end date of the forecast timewindow
             **kwargs: represents additional model arguments (name/value pair)
 
+        The values are merged in the same order for every format (txt, json, yml): the
+        template in the model's input folder, then ``kwargs``, then ``func_kwargs`` from the
+        model configuration, and last the window dates and the task ``seed`` (if given), which
+        always win.
         """
         window_str = timewindow2str([start, end])
 
@@ -481,12 +603,12 @@ class TimeDependentModel(Model):
                         f.write(f"{k} = {data[k]}\n")
 
             data = load_kv(tpl_path)
+            data.update(kwargs or {})
+            data.update(self.func_kwargs or {})
             data["start_date"] = start.isoformat()
             data["end_date"] = end.isoformat()
-            for k, v in (kwargs or {}).items():
-                data[k] = v
-            for k, v in (self.func_kwargs or {}).items():
-                data[k] = v
+            if seed is not None:
+                data["seed"] = seed
             dump_kv(dest_path, data)
 
         elif suffix == ".json":
@@ -494,10 +616,12 @@ class TimeDependentModel(Model):
             if tpl_path.exists():
                 with open(tpl_path, "r") as f:
                     base = json.load(f) or {}
-            base["start_date"] = start.isoformat()
-            base["end_date"] = end.isoformat()
             base.update(kwargs or {})
             base.update(self.func_kwargs or {})
+            base["start_date"] = start.isoformat()
+            base["end_date"] = end.isoformat()
+            if seed is not None:
+                base["seed"] = seed
 
             with open(dest_path, "w") as f:
                 json.dump(base, f, indent=2)
@@ -508,9 +632,6 @@ class TimeDependentModel(Model):
                     data = yaml.safe_load(f) or {}
             else:
                 data = {}
-
-            data["start_date"] = start.isoformat()
-            data["end_date"] = end.isoformat()
 
             def nested_update(dest: dict, src: dict, max_depth: int = 3, _lvl: int = 1):
                 for key, val in (src or {}).items():
@@ -524,8 +645,12 @@ class TimeDependentModel(Model):
                     else:
                         dest[key] = val
 
-            nested_update(data, self.func_kwargs or {})
             nested_update(data, kwargs or {})
+            nested_update(data, self.func_kwargs or {})
+            data["start_date"] = start.isoformat()
+            data["end_date"] = end.isoformat()
+            if seed is not None:
+                data["seed"] = seed
             with open(dest_path, "w") as f:
                 yaml.safe_dump(data, f, indent=2)
 
@@ -541,7 +666,6 @@ class TimeDependentModel(Model):
             start: start date of the forecast timewindow
             end: end date of the forecast timewindow
             **kwargs: represents additional model arguments (name/value pair)
-
         """
         window_str = timewindow2str([start, end])
 

@@ -8,7 +8,7 @@ producing daily gridded forecasts and evaluating them with a Poisson N-test. The
 
 .. warning::
 
-   **Docker is required** to containerize models and to run experiments in parallel.
+   **Docker is required** to containerize the STEP model.
    Please install Docker and complete the Linux post-installation steps if applicable.
    See :ref:`docker-install` in the Installation guide.
 
@@ -87,9 +87,10 @@ Configuration
    test_config:  tests.yml
 
 **Notes**
+
 - ``exp_class: td`` declares a time-dependent (operational) experiment with rolling 1-day windows.
-- ``run_mode: parallel`` runs the experiment in parallel.
-- ``force_rerun: True`` will force the models to recreate the forecasts even if the exist in the fileysystem.
+- ``run_mode: parallel`` runs the experiment in parallel. Windows are dispatched as the machine allows: the memory and CPU of the STEP container are measured on its first run and used to decide how many windows run at once.
+- ``force_rerun: True`` recreates every forecast and evaluation on each run, even those already done.
 
 ``models.yml``
 ^^^^^^^^^^^^^^
@@ -97,8 +98,8 @@ Configuration
 .. code-block:: yaml
 
    - step:
-       giturl: git@github.com:KennyGraham1/STEPModel.git
-       repo_hash: floatcsep-interface
+       giturl: https://github.com/pabloitu/step-python.git
+       repo_hash: main
        forecast_type: gridded
        fmt: dat
        path: models/step
@@ -110,14 +111,17 @@ Configuration
            catalog_file: catalog.csv
          forecast:
            min_magnitude: 3.0
-           region_code: 90
            parameters:
-             a_value: -1.00
+             a_value: -1.59
              b_value: 1.03
              p_value: 1.07
              c_value: 0.04
 
 **Notes**
+
+- ``step-python`` is a Python port of the OpenSHA STEP code (Gerstenberger et al., 2005), with
+  the Java bugs fixed. ``model: {java: true}`` in ``func_kwargs`` reproduces the Java output.
+- ``func_kwargs`` are written into ``models/step/input/step_config.yaml`` for each window.
 - ``build: docker`` — the engine will build a Docker image from the repo.
 - ``fmt: dat`` specifies the created forecast, which are interpreted as GriddedForecasts
 
@@ -126,7 +130,7 @@ What happens under the hood
 ---------------------------
 
 1. Controller parses time windows from ``2016-11-13`` to ``2016-11-20`` (1-day horizon).
-2. Clones the STEP repo with a given ``repo_hash``  into ``models/step/`` and builds a Docker image.
+2. Clones the STEP repo at ``repo_hash`` into ``models/step/`` and builds a Docker image.
 3. For each 1-day window, mounts the required folders, provides the input catalog and arguments, and runs ``func: run``.
 4. Collects daily **gridded** forecasts (``.dat``) and runs the Poisson N-test with the configured plot.
 
@@ -139,13 +143,13 @@ You should find:
 - Daily gridded forecasts (``.dat``) in the model’s ``forecasts/`` folder
 - Forecast plots in ``results/{time_window}/figures``
 - N-test results (table/JSON) in ``results/{time_window}/evaluations``
-- A Markdown and PDF reports summarizing the experiment resul.
+- A Markdown and PDF report summarizing the experiment results.
 
 
 Running the experiment
 ----------------------
 
-    The experiment can be run by simply navigating to the ``tutorials/case_h`` folder in the terminal and typing:
+    The experiment can be run by simply navigating to the ``tutorials/case_j`` folder in the terminal and typing:
 
     .. code-block:: console
 

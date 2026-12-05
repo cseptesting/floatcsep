@@ -1,280 +1,331 @@
 import os
 import threading
 from collections import OrderedDict, defaultdict, deque
+from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Union, Any
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Callable, Iterable, Optional
+from concurrent.futures import Executor, ThreadPoolExecutor, as_completed
 from floatcsep.infrastructure.environments import DockerManager
+from floatcsep.infrastructure.ledger import now
 import logging
+
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 log = logging.getLogger("floatLogger")
 
 
+@dataclass(eq=False)
 class Task:
     """
-    Represents a unit of work to be executed later as part of a task graph.
-
-    A Task wraps an object instance, a method, and its arguments to allow for deferred
-    execution. This is useful in workflows where tasks need to be executed in a specific order,
-    often dictated by dependencies on other tasks.
-
-    For instance, can wrap a floatcsep.model.Model, its method 'create_forecast' and the
-    argument 'time_window', which can be executed later with Task.call() when, for example,
-    task dependencies (parent nodes) have been completed.
+    A unit of work of an experiment, held as plain data so it can be sent to another process
+    or host. It is identified by its key ``(kind, model, window, test)`` and run by an
+    ``execute(task)`` callable that resolves the key against the experiment (see
+    :func:`floatcsep.experiment.execute`).
 
     Args:
-            instance (object): The instance whose method will be executed later.
-            method (str): The method of the instance that will be called.
-            **kwargs: Arguments to pass to the method when it is invoked.
-
+        kind (str): ``test_catalog``, ``input_catalog``, ``forecast`` or ``evaluation``.
+        model (str): Name of the model the task belongs to, if any.
+        window (str): Time window string of the task, if any.
+        test (str): Name of the evaluation, if any.
+        kwargs (dict): Plain options of the run (e.g. ``force``, ``seed``).
+        spec (dict): Configuration of the task, hashed by the run ledger as its inputs.
+        outputs (list): Files the task writes.
+        always (bool): Run the task even if the ledger has it as done (e.g. cheap catalog
+            filters, or forecasts given as files).
+        adopt (bool): Record existing outputs as done if the ledger has no row of the task.
+        cpus (float): CPUs the task uses, for the parallel dispatch budget.
+        memory (int): Memory the task uses, in bytes, for the parallel dispatch budget.
     """
 
-    def __init__(self, instance: object, method: str, **kwargs):
+    kind: str
+    model: Optional[str] = None
+    window: Optional[str] = None
+    test: Optional[str] = None
+    kwargs: dict = field(default_factory=dict)
+    spec: Any = None
+    outputs: list = field(default_factory=list)
+    always: bool = False
+    adopt: bool = False
+    cpus: float = 1.0
+    memory: int = 0
 
-        self.obj = instance
-        self.method = method
-        self.kwargs = kwargs
-        self.store = None  # In-case the returned object by the call is required as output
+    @property
+    def key(self) -> tuple:
+        return self.kind, self.model, self.window, self.test
 
-    def sign_match(self, obj: Union[object, str] = None, meth: str = None, kw_arg: Any = None):
-        """
-        Checks whether the task matches a given function signature.
+    def __str__(self) -> str:
+        return " ".join(str(i) for i in self.key if i is not None)
 
-        This method is used to verify if a task belongs to a given object, method, or if it
-        uses a specific keyword argument. Useful for identifying tasks in a graph based on
-        partial matches of their attributes.
 
-        Args:
-            obj: The object instance or its name (str) to match against.
-            meth: The method name to match against.
-            kw_arg: A specific keyword argument value to match against in the task's arguments.
+def timed(execute: Callable, task: Task) -> tuple:
+    """Runs ``execute(task)`` and returns ``(output, started, seconds, error)``."""
+    started, t0 = now(), perf_counter()
+    try:
+        return execute(task), started, perf_counter() - t0, None
+    except Exception as e:
+        return None, started, perf_counter() - t0, e
 
-        Returns:
-            bool: True if the task matches the provided signature, False otherwise.
-        """
 
-        if self.obj == obj or obj == getattr(self.obj, "name", None):
-            if meth == self.method:
-                if kw_arg in self.kwargs.values():
-                    return True
-        return False
-
-    def __str__(self):
-        """
-        Returns a string representation of the task, including the instance name, method, and
-        arguments. Useful for debugging purposes.
-
-        Returns:
-            str: A formatted string describing the task.
-        """
-        task_str = f"\tClass: {self.obj.__class__.__name__}\n"
-        a = getattr(self.obj, "name", None)
-        if a:
-            task_str += f"\tName: {a}\n"
-        task_str += f"\tMethod: {self.method}\n"
-        for i, j in self.kwargs.items():
-            try:
-                if isinstance(j, list):
-                    task_str += f"\t\t{i}: {[k.name for k in j]} \n"
-                else:
-                    task_str += f"\t\t{i}: {j.name} \n"
-            except AttributeError:
-                task_str += f"\t\t{i}: {j} \n"
-
-        return task_str[:-2]
-
-    def run(self):
-        """
-        Executes the task by calling the method on the object instance with the stored
-        arguments. If the instance has a `store` attribute, it will use that instead of the
-        instance itself. Once executed, the result is stored in the `store` attribute if any
-        output is produced.
-
-        Returns:
-            The output of the method execution, or None if the method does not return anything.
-        """
-
-        if hasattr(self.obj, "store"):
-            self.obj = self.obj.store
-        output = getattr(self.obj, self.method)(**self.kwargs)
-
-        return output
+def host_memory() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return 0
 
 
 class TaskGraph:
     """
-    Context manager of floatcsep workload distribution.
+    Graph of the experiment tasks, keyed by :attr:`Task.key`. A task can only depend on tasks
+    already in the graph, so the insertion order is a valid sequential order. With a
+    :class:`~floatcsep.infrastructure.ledger.Ledger`, tasks that are done and unchanged are
+    skipped and every task run is recorded. The ledger is only used from the calling process.
 
-    A TaskGraph is responsible for adding tasks, managing dependencies between tasks, and
-    executing  tasks in the correct order. Tasks in the graph can depend on one another, and
-    the graph ensures that each task is run after all of its dependencies have been satisfied.
-    Contains a `Task` dictionary whose dict_keys are the Task to be executed with dict_values
-    as the Task's dependencies.
-
+    Args:
+        ledger: Run ledger, optional.
     """
 
-    def __init__(self) -> None:
-        """
-        Initializes the TaskGraph with an empty task dictionary and task count.
-        """
+    def __init__(self, ledger=None) -> None:
+        self.ledger = ledger
         self.tasks = OrderedDict()
-        self._ntasks = 0
-        self.name = "floatcsep.infrastructure.engine.TaskGraph"
+        self.deps = {}
+        self.failed = OrderedDict()
+        self.pending = []
         self.profiler = Profiler()
 
     @property
     def ntasks(self) -> int:
+        return len(self.tasks)
+
+    def add(self, task: Task, deps: Iterable[tuple] = ()) -> Task:
         """
-        Returns the number of tasks currently in the graph.
-
-        Returns:
-            int: The total number of tasks in the graph.
-        """
-        return self._ntasks
-
-    @ntasks.setter
-    def ntasks(self, n):
-        self._ntasks = n
-
-    def add(self, task: Task):
-        """
-        Adds a new task to the task graph.
-
-        The task is added to the dictionary of tasks with no dependencies by default.
+        Adds a task to the graph.
 
         Args:
-            task (Task): The task to be added to the graph.
-        """
-        self.tasks[task] = []
-        self.ntasks += 1
-
-    def add_dependency(
-        self, task, dep_inst: Union[object, str] = None, dep_meth: str = None, dkw: Any = None
-    ):
-        """
-        Adds a dependency to a task already within the graph.
-
-        Searches for other tasks within the graph whose signature matches the provided
-        object instance, method name, or keyword argument. Any matches are added as
-        dependencies to the provided task.
-
-        Args:
-            task (Task): The task to which dependencies will be added.
-            dep_inst: The object instance or name of the dependency.
-            dep_meth: The method name of the dependency.
-            dkw: A specific keyword argument value of the dependency.
+            task (Task): The task to add.
+            deps: Keys of the tasks it depends on.
 
         Returns:
-            None
+            The added task.
         """
-        deps = []
-        for i, other_tasks in enumerate(self.tasks.keys()):
-            if other_tasks.sign_match(dep_inst, dep_meth, dkw):
-                deps.append(other_tasks)
-        self.tasks[task].extend(deps)
+        if task.key in self.tasks:
+            raise KeyError(f"Task {task.key} is already in the graph")
+        deps = list(dict.fromkeys(deps))
+        missing = [d for d in deps if d not in self.tasks]
+        if missing:
+            raise KeyError(f"Task {task.key} depends on unknown tasks {missing}")
+        self.tasks[task.key] = task
+        self.deps[task.key] = deps
+        return task
 
-    def _build_dependency_maps(self):  #
-        """Return indegree and dependents maps for current tasks."""
-        indegree = {t: 0 for t in self.tasks}
-        dependents = defaultdict(list)
-        for t, deps in self.tasks.items():
-            indegree[t] = len(deps)
-            for d in deps:
-                dependents[d].append(t)
-        return indegree, dependents
+    def _check(self, task: Task) -> tuple:
+        if self.ledger is None:
+            return True, None
+        run, inputs = self.ledger.check(task, self.deps[task.key])
+        if not run:
+            log.debug(f"[Engine] Up to date {task}")
+        return run, inputs
 
-    def _run_task(self, task):
-        """Execute a single task and record its duration"""
-        t0 = perf_counter()
+    def _done(self, task: Task, inputs, result: tuple) -> None:
+        out, started, dt, error = result
+        self.profiler.record(task, dt * 1000.0)
+        if self.ledger is not None:
+            self.ledger.record(task, inputs, started, dt, error, out)
+        if error is not None:
+            self.failed[task.key] = error
+            log.error(f"[Engine] Fail {task}: {error}")
+        else:
+            log.debug(f"[Engine] Done {task}")
+
+    def _skip(self, key: tuple) -> bool:
+        if any(d in self.failed for d in self.deps[key]):
+            self.failed[key] = "skipped, a dependency failed"
+            log.warning(f"[Engine] Skip {self.tasks[key]}")
+            return True
+        return False
+
+    @staticmethod
+    def _interrupt() -> None:
+        log.warning("[Engine] Keyboard Interrupt")
         try:
-            return task.run()
+            DockerManager.kill_containers(label_key="model_timewindow")
+        except Exception as e:
+            log.error(f"[Engine] Cleanup failed: {e}")
         finally:
-            dt_ms = (perf_counter() - t0) * 1000.0
-            self.profiler.record(task, dt_ms)
+            log.warning("[Engine] Exiting after cleanup.")
+            os._exit(130)
 
-    def run(self):
+    def run(self, execute: Callable) -> None:
         """
-        Executes in sequential all tasks in the task graph according to the order set in
-        Experiment.set_tasks().
+        Runs the tasks sequentially, in insertion order. A failed task is recorded in
+        :attr:`failed` and its dependents are skipped.
 
-        Iterates over each task in the graph and runs it after its dependencies have been
-        resolved.
-
-        Returns:
-            None
+        Args:
+            execute: Callable that runs one task.
         """
-
         log.info(f"[Engine] Running {self.ntasks} tasks.")
+        self.profiler.begin(mode="sequential", ntasks=self.ntasks)
         try:
-            self.profiler.begin(mode="sequential", ntasks=self.ntasks)
-            for task, deps in self.tasks.items():
-                log.debug(f"[Engine] Running task: \n{task}")
-                self._run_task(task)
-                log.debug(f"[Engine] Done")
-
+            for key, task in self.tasks.items():
+                if self._skip(key):
+                    continue
+                run, inputs = self._check(task)
+                if run:
+                    log.debug(f"[Engine] Running {task}")
+                    result = timed(execute, task)
+                    if result[3] is not None and out_of_memory(result[3]):
+                        log.warning(f"[Engine] {task} ran out of memory, retrying it once")
+                        result = timed(execute, task)
+                    self._done(task, inputs, result)
         except KeyboardInterrupt:
-            log.warning("[Engine] Keyboard Interrupt")
-            try:
-                DockerManager.kill_containers(label_key="model_timewindow")
-            except Exception as e:
-                log.error(f"[Engine] Cleanup failed: {e}")
-            finally:
-                log.warning("[Engine] Exiting after cleanup.")
-                os._exit(130)
+            self._interrupt()
         finally:
             self.profiler.end()
 
-    def run_parallel(self, max_workers: int):
-        indegree, dependents = self._build_dependency_maps()
-        ready = deque([t for t, deg in indegree.items() if deg == 0])
+    def run_parallel(
+        self,
+        execute: Callable,
+        max_workers: int,
+        pool: Executor = None,
+        cpus: float = None,
+        memory: int = None,
+        estimate: Callable = None,
+    ) -> None:
+        """
+        Runs the tasks in a pool, each as soon as its dependencies are done and the machine
+        has room for it:
 
-        log.info(
-            f"[Engine] Running {self.ntasks} tasks in parallel (max_workers={max_workers})"
-        )
+        * CPUs: the CPUs of the running tasks plus its own fit in ``cpus``.
+        * Memory: the memory of the running tasks plus its own fits in 90% of ``memory``, and
+          the memory the machine has free right now (live) still holds it.
 
-        running = {}
-        completed = 0
+        A task's needs are :attr:`Task.cpus` and :attr:`Task.memory`, or what ``estimate``
+        returns once its dependencies are done (e.g. from earlier runs of the same model). A
+        task that needs more than the whole machine runs alone. A task killed for lack of
+        memory is retried once, alone. A failed task is recorded in :attr:`failed` and its
+        dependents are skipped. The ledger is checked and written here, in the calling
+        process.
 
-        def submit_task(executor, task):
-            log.debug(f"[Engine] Submit \n{task}")
-            fut = executor.submit(self._run_task, task)  # note: TaskGraph still executes tasks
-            running[fut] = task
+        Args:
+            execute: Callable that runs one task. For a process pool it must be picklable (a
+                module-level function).
+            max_workers (int): Maximum number of concurrent tasks.
+            pool: A :class:`concurrent.futures.Executor`. Defaults to a thread pool.
+            cpus: CPU budget. Defaults to the host CPU count.
+            memory: Memory budget in bytes. Defaults to the host memory (0 = unlimited).
+            estimate: ``estimate(task) -> (cpus, memory)``, called when the task is ready. It
+                returns None when it cannot tell yet (e.g. a model's first run): the task
+                then runs alone, and is estimated again next time.
+        """
+        cpus = cpus or os.cpu_count() or 1
+        memory = host_memory() if memory is None else memory
+        indegree = {k: len(d) for k, d in self.deps.items()}
+        dependents = defaultdict(list)
+        for k, deps in self.deps.items():
+            for d in deps:
+                dependents[d].append(k)
+        ready = deque(k for k, n in indegree.items() if n == 0)
+        running, checked, needs, retried = {}, {}, {}, set()
+        used = [0.0, 0]
 
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            try:
-                self.profiler.begin(
-                    mode=f"parallel (max_workers={max_workers})", ntasks=self.ntasks
-                )
+        log.info(f"[Engine] Running {self.ntasks} tasks in parallel (max_workers={max_workers})")
 
-                while ready and len(running) < max_workers:
-                    submit_task(ex, ready.popleft())
-                while running:
-                    for fut in as_completed(list(running.keys()), timeout=None):
-                        task = running.pop(fut)
-                        try:
-                            fut.result()
-                            log.debug(f"[Engine] Done \n{task}")
-                        except Exception as e:
-                            log.error(f"[Engine] Fail \n{task}: {e}")
-                        completed += 1
+        def release(key):
+            for k in dependents[key]:
+                indegree[k] -= 1
+                if indegree[k] == 0:
+                    ready.append(k)
 
-                        for dep in dependents[task]:
-                            indegree[dep] -= 1
-                            if indegree[dep] == 0:
-                                ready.append(dep)
-                        while ready and len(running) < max_workers:
-                            submit_task(ex, ready.popleft())
-            except KeyboardInterrupt:
-                log.warning("[Engine] Keyboard Interrupt")
+        def fits(c, mem):
+            if not running:
+                return True
+            if used[0] + c > cpus:
+                return False
+            if not memory or not mem:
+                return True
+            return used[1] + mem <= 0.9 * memory and free_memory() - mem >= 0.05 * memory
+
+        def submit(ex):
+            progress = True
+            while progress and ready and len(running) < max_workers:
+                progress = False
+                for _ in range(len(ready)):
+                    key = ready.popleft()
+                    task = self.tasks[key]
+                    if self._skip(key):
+                        release(key)
+                        progress = True
+                        continue
+                    if key not in checked:
+                        checked[key] = self._check(task)
+                    run, inputs = checked[key]
+                    if not run:
+                        release(key)
+                        progress = True
+                        continue
+                    if key in needs:
+                        c, mem = needs[key]
+                    else:
+                        est = estimate(task) if estimate else (task.cpus, task.memory)
+                        c, mem = est if est is not None else (cpus, 0)
+                        if est is not None:
+                            needs[key] = est
+                    if not fits(c, mem) or len(running) >= max_workers:
+                        ready.append(key)
+                        continue
+                    used[0] += c
+                    used[1] += mem
+                    log.debug(f"[Engine] Submit {task} ({c:g} cpus, {mem / 2**20:.0f} MB)")
+                    running[ex.submit(timed, execute, task)] = (key, inputs, c, mem)
+                    progress = True
+
+        own = pool is None
+        pool = pool or ThreadPoolExecutor(max_workers=max_workers)
+        self.profiler.begin(mode=f"parallel (max_workers={max_workers})", ntasks=self.ntasks)
+        try:
+            submit(pool)
+            while running:
+                fut = next(as_completed(list(running)))
+                key, inputs, c, mem = running.pop(fut)
+                task = self.tasks[key]
+                used[0] -= c
+                used[1] -= mem
                 try:
-                    DockerManager.kill_containers(label_key="model_timewindow")
+                    result = fut.result()
                 except Exception as e:
-                    log.error(f"[Engine] Cleanup failed: {e}")
-                finally:
-                    log.warning("[Engine] Exiting after cleanup.")
-                    os._exit(130)
-            finally:
-                self.profiler.end()
+                    result = (None, now(), 0.0, e)
+                if result[3] is not None and out_of_memory(result[3]) and key not in retried:
+                    log.warning(f"[Engine] {task} ran out of memory, retrying it alone")
+                    retried.add(key)
+                    needs[key] = (cpus, max(mem * 2, int(0.5 * memory)))
+                    ready.appendleft(key)
+                else:
+                    self._done(task, inputs, result)
+                    release(key)
+                submit(pool)
+        except KeyboardInterrupt:
+            self._interrupt()
+        finally:
+            self.profiler.end()
+            if own:
+                pool.shutdown()
+
+
+def free_memory() -> int:
+    """Memory the machine has available right now, in bytes (a large number if unknown)."""
+    if psutil is None:
+        return 1 << 62
+    return psutil.virtual_memory().available
+
+
+def out_of_memory(error: Exception) -> bool:
+    """Whether a task failed because it ran out of memory (killed with code 137 or -9)."""
+    text = f"{type(error).__name__} {error}"
+    return isinstance(error, MemoryError) or any(
+        s in text for s in ("exit code 137", "exit code -9", "code 137:", "OOMKilled")
+    )
 
 
 class Profiler:
@@ -332,16 +383,13 @@ class Profiler:
                 entry["max_ms"] = dt_ms
 
     @staticmethod
-    def group_for(task) -> str:
-        """Map task.object type to the requested group name."""
-        cls = getattr(task.obj, "__class__", type(task.obj)).__name__
-        if cls == "CatalogRepository":
-            return "Catalogs"
-        if cls in ("Model", "TimeDependentModel", "TimeIndependentModel"):
-            name = getattr(task.obj, "name", "Model")
-            return f"Forecasts / {name}"  # one-line change for finer buckets
-        if cls == "Evaluation":
+    def group_for(task: Task) -> str:
+        if task.kind == "forecast":
+            return f"Forecasts / {task.model}"
+        if task.kind == "evaluation":
             return "Evaluations"
+        if task.kind.endswith("catalog"):
+            return "Catalogs"
         return "Other"
 
 

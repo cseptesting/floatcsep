@@ -12,6 +12,7 @@ dependencies:
   - h5py
   - matplotlib
   - pip
+  - psutil
   - pyshp
   - pyyaml
   - requests

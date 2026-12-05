@@ -1,10 +1,12 @@
 import datetime
+import inspect
 import logging
 import os
 from typing import Dict, Callable, Union, Sequence, List, Any
 
 from csep.core.catalogs import CSEPCatalog
 from csep.core.forecasts import GriddedForecast
+from csep.models import EvaluationResult
 from matplotlib import pyplot
 
 from floatcsep.model import Model
@@ -28,7 +30,12 @@ class Evaluation:
         plot_args (list,dict): Positional arguments of the plotting function.
         plot_kwargs (list,dict): Keyword arguments of the plotting function.
         markdown (str): The caption to be placed beneath the result figure.
+        type (str): Kind of test (see :attr:`KINDS`), which sets its arguments and tasks.
+            Needed for functions that are neither built in nor registered with
+            :func:`register`.
     """
+
+    KINDS = ("consistency", "comparative", "sequential", "sequential_comparative", "batch")
 
     _TYPES = {
         "number_test": "consistency",
@@ -41,31 +48,25 @@ class Evaluation:
         "conditional_likelihood_test": "consistency",
         "negative_binomial_number_test": "consistency",
         "binary_spatial_test": "consistency",
-        "binomial_spatial_test": "consistency",
-        "brier_score": "consistency",
         "binary_conditional_likelihood_test": "consistency",
+        "brier_score_test": "consistency",
         "paired_t_test": "comparative",
-        "paired_ttest_point_process": "comparative",
         "w_test": "comparative",
-        "binary_paired_t_test": "comparative",
         "vector_poisson_t_w_test": "batch",
         "sequential_likelihood": "sequential",
         "sequential_information_gain": "sequential_comparative",
     }
 
-
     _PLOTS = {
         "csep.plots.plot_consistency_test": "aggregate",
         "csep.plots.plot_comparison_test": "aggregate",
-        "csep.plots.plot_magnitude_test": "per_model",
         "csep.plots.plot_test_distribution": "per_model",
         "csep.plots.plot_calibration_test": "per_model",
-        "csep.plots.plot_concentration_ROC_diagram": "per_model",
-        "csep.plots.plot_ROC_diagram": "per_model",
-        "csep.plots.plot_Molchan_diagram": "per_model",
         "floatcsep.utils.helpers.plot_matrix_comparative_test": "aggregate",
         "floatcsep.utils.helpers.plot_sequential_likelihood": "sequential",
     }
+
+    _REGISTRY = {}
 
     def __init__(
         self,
@@ -77,6 +78,7 @@ class Evaluation:
         plot_args: Sequence = None,
         plot_kwargs: Dict = None,
         markdown: str = "",
+        type: str = None,
     ) -> None:
 
         self.name = name
@@ -84,6 +86,10 @@ class Evaluation:
         self.func = parse_csep_func(func)
         self.func_kwargs = func_kwargs or {}
         self.ref_model = ref_model
+        fname = f"{self.func.__module__}.{self.func.__name__}"
+        self.type = (
+            type or self._REGISTRY.get(fname) or Evaluation._TYPES.get(self.func.__name__)
+        )
 
         self.plot_func = None
         self.plot_args = None
@@ -92,7 +98,6 @@ class Evaluation:
         self.parse_plots(plot_func, plot_args, plot_kwargs)
 
         self.markdown = markdown
-        self.type = Evaluation._TYPES.get(self.func.__name__)
 
         self.results_repo = None
         self.catalog_repo = None
@@ -105,14 +110,17 @@ class Evaluation:
         return self._type
 
     @type.setter
-    def type(self, type_list: Union[str, Sequence[str]]):
-        if isinstance(type_list, Sequence):
-            if ("Comparative" in type_list) and (self.ref_model is None):
-                raise TypeError(
-                    "A comparative-type test should have a" " reference model assigned"
-                )
-
-        self._type = type_list
+    def type(self, kind: str):
+        if kind is None:
+            raise ValueError(
+                f"Test '{self.name}': the kind of {self.func.__name__} is unknown. Set `type:`"
+                f" to one of {self.KINDS} in the tests configuration"
+            )
+        if kind not in self.KINDS:
+            raise ValueError(f"Test '{self.name}': type '{kind}' is not one of {self.KINDS}")
+        if kind in ("comparative", "sequential_comparative") and self.ref_model is None:
+            raise ValueError(f"Test '{self.name}': a {kind} test needs a ref_model")
+        self._type = kind
 
     def parse_plots(
         self,
@@ -135,10 +143,7 @@ class Evaluation:
 
         """
         if isinstance(plot_func, str):
-            try:
-                self.plot_func = [parse_csep_func(plot_func)]
-            except AttributeError:
-                self.plot_func = [None]
+            self.plot_func = [parse_csep_func(plot_func)]
             self.plot_args = [plot_args] if plot_args else [{}]
             self.plot_kwargs = [plot_kwargs] if plot_kwargs else [{}]
 
@@ -163,17 +168,14 @@ class Evaluation:
         else:
             return
         for func_obj in self.plot_func:
-            if func_obj is not None:
-                func_name = f"{func_obj.__module__}.{func_obj.__name__}"
-                mode = self._PLOTS[func_name]
-
-                if mode is None:
-                    if self.type in ["sequential", "sequential_comparative", "batch"]:
-                        mode = "sequential"
-                    else:
-                        mode = "aggregate"
-
-                self.plot_modes.append(mode)
+            func_name = f"{func_obj.__module__}.{func_obj.__name__}"
+            mode = self._PLOTS.get(func_name)
+            if mode is None:
+                if self.type in ["sequential", "sequential_comparative", "batch"]:
+                    mode = "sequential"
+                else:
+                    mode = "aggregate"
+            self.plot_modes.append(mode)
 
     def prepare_args(
         self,
@@ -259,6 +261,7 @@ class Evaluation:
         model: Model,
         ref_model: Union[Model, Sequence[Model]] = None,
         region=None,
+        seed: int = None,
     ) -> None:
         """
         Runs the test, structuring the arguments according to the
@@ -271,22 +274,44 @@ class Evaluation:
             model (Model, list[Model]): Model(s) to be evaluated
             ref_model: Model to be used as reference
             region: region to filter a catalog forecast.
+            seed: Seed of this task (see :func:`~floatcsep.utils.helpers.task_seed`), passed
+                as ``seed`` if the test function takes one.
 
         Returns:
         """
         test_args = self.prepare_args(
             timewindow, model=model, ref_model=ref_model, region=region
         )
-
-        evaluation_result = self.func(*test_args, **self.func_kwargs)
+        kwargs = dict(self.func_kwargs)
+        if seed is not None and self.takes_seed:
+            kwargs["seed"] = seed
+        evaluation_result = self.func(*test_args, **kwargs)
         if evaluation_result is None:
-            log.info(f"[{self.name}] no result for {model.name} in {timewindow} (test not applicable)")
-            return
+            log.info(f"[{self.name}] {model.name} in {timewindow}: test not applicable")
+            evaluation_result = EvaluationResult(
+                name=self.name, sim_name=model.name, status="not_applicable", test_distribution=[]
+            )
 
         if self.type in ["sequential", "sequential_comparative"]:
             self.results_repo.write_result(evaluation_result, self, model, timewindow[-1])
         else:
             self.results_repo.write_result(evaluation_result, self, model, timewindow)
+
+    @property
+    def takes_seed(self) -> bool:
+        try:
+            return "seed" in inspect.signature(self.func).parameters
+        except (TypeError, ValueError):
+            return False
+
+    def fingerprint(self) -> dict:
+        """The test's configuration entry, hashed by the run ledger."""
+        return {
+            "func": f"{self.func.__module__}.{self.func.__name__}",
+            "func_kwargs": self.func_kwargs,
+            "ref_model": self.ref_model,
+            "type": self.type,
+        }
 
     def read_results(
         self, window: Union[str, Sequence[datetime.datetime]], models: Union[Model, List[Model]]
@@ -305,15 +330,17 @@ class Evaluation:
         Represents an Evaluation instance as a dictionary, which can be serialized and then
         parsed
         """
-        out = {}
+        out = {"type": self.type}
         included = ["model", "ref_model", "func_kwargs"]
         for k, v in self.__dict__.items():
             if k in included and v:
                 out[k] = v
-        func_str = f"{self.func.__module__}.{self.func.__name__}"
+        mod = self.func.__module__
+        sep = "." if mod.split(".")[0] in ("csep", "floatcsep") else ":"
+        func_str = f"{mod}{sep}{self.func.__name__}"
 
         plot_func_str = []
-        for i, j, k in zip(self.plot_func, self.plot_args, self.plot_kwargs):
+        for i, j, k in zip(self.plot_func or [], self.plot_args or [], self.plot_kwargs or []):
             pfunc = {f"{i.__module__}.{i.__name__}": {"plot_args": j, "plot_kwargs": k}}
             plot_func_str.append(pfunc)
 
@@ -334,3 +361,28 @@ class Evaluation:
             raise IndexError("A single test has not been passed")
         name = next(iter(record))
         return cls(name=name, **record[name])
+
+
+def register(kind: str) -> Callable:
+    """
+    Registers a test function with its kind, so it can be used in a tests configuration
+    without ``type:``. The function is then referenced as ``func: module:function``.
+
+    Args:
+        kind (str): One of :attr:`Evaluation.KINDS`.
+
+    Example:
+        ::
+
+            @register("consistency")
+            def zero_rate_s_test(forecast, catalog, alpha=1000.0):
+                ...
+    """
+    if kind not in Evaluation.KINDS:
+        raise ValueError(f"kind '{kind}' is not one of {Evaluation.KINDS}")
+
+    def wrap(func):
+        Evaluation._REGISTRY[f"{func.__module__}.{func.__name__}"] = kind
+        return func
+
+    return wrap

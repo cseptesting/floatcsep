@@ -49,7 +49,7 @@ Configuration files are written in ``YAML`` format and are divided into differen
    tests:
      - Poisson S-test:
          func: poisson_evaluations.spatial_test
-         plot_func: plot_poisson_consistency_test
+         plot_func: plot_consistency_test
    run_mode: parallel
    force_rerun: true
    postprocess:
@@ -74,7 +74,7 @@ Experiment Metadata
    * - **URL**
      - repository of the experiment (e.g., Github)
 
-Any non-parsed parameter (e.g., not specified in the documentation) will be stored also as metadata.
+The configuration is validated when it is read: a key that **floatCSEP** does not know, or a value of the wrong type, stops the experiment with an error that names the key (e.g., ``Unknown keys in the experiment configuration: 'run_mod' (did you mean 'run_mode'?)``). An optional ``schema: 1`` states the version of the configuration format.
 
 
 Temporal Definition
@@ -188,6 +188,12 @@ Configuring the spatial and magnitude definitions is done through the ``region_c
      - The minimum depth (in `km`) of the experiment.
    * - **depth_max**
      - The maximum depth (in `km`) of the experiment.
+   * - **last_bin**
+     - ``closed`` (default): the last magnitude bin is ``[mag_max, mag_max + mag_bin)``. ``open``: the last bin holds every magnitude above ``mag_max``.
+   * - **mc_map**
+     - Optional. A text file with ``lon lat m_min`` per line (cell origins): the minimum magnitude tested in each listed cell.
+   * - **mask**
+     - Optional. A text file with the ``lon lat`` origins of the cells left out of the test.
 
 
 1. The ``region`` parameter can be defined from:
@@ -217,7 +223,7 @@ Configuring the spatial and magnitude definitions is done through the ``region_c
         mag_max: 5.0
         mag_bin: 0.5
 
-   would result in two magnitude bins with ranges ``[4.0, 4.5)`` and ``[4.5, 5.0)``. Alternatively, magnitudes can be written explicitly by their bin `left` edge. For example:
+   would result in three magnitude bins with lower edges ``4.0``, ``4.5`` and ``5.0``: ``mag_max`` is the lower edge of the last bin. With ``last_bin: closed`` (default) the bins are ``[4.0, 4.5)``, ``[4.5, 5.0)`` and ``[5.0, 5.5)``; with ``last_bin: open`` the last one is ``[5.0, ∞)``. The test catalogs and the catalog-based forecasts are filtered with the same rule. Alternatively, magnitudes can be written explicitly by their bin `left` edge. For example:
 
    .. code-block:: yaml
 
@@ -228,8 +234,12 @@ Configuring the spatial and magnitude definitions is done through the ``region_c
 
    resulting in the ``[4.0, 4.1)``, ``[4.1, 4.2)`` and ``[4.2, 4.3)``.
 
+   Gridded forecasts must have a magnitude bin starting at the experiment's first edge, and their other bins must start at experiment edges: coarser bins are accepted, shifted bins (e.g., centred on ``4.0`` instead of starting at it) are an error. Forecast bins below the tested range, and above it when the last bin is closed, are dropped. The forecast cells must be those of the testing region.
+
 
 3. Depths: The minimum and maximum depths are just required to filter out seismicity outside those ranges. The testing catalogs contain the events with ``depth_min <= depth < depth_max``.
+
+4. Per-cell magnitudes and masks: with ``mc_map``, each listed cell is tested from its own minimum magnitude (e.g., where the catalog is complete), and with ``mask`` the listed cells are left out. Both apply equally to the observed events (test catalogs) and to the forecasts: masked cells and bins below a cell's minimum get zero rate in gridded forecasts, and those synthetic events are dropped from catalog-based forecasts.
 
 
 Some example of region configurations would be:
@@ -267,7 +277,7 @@ The seismicity catalog can be defined with the ``catalog`` parameter. It represe
 
   **floatCSEP** can retrieve the catalog from a seismic network API. The possible options are:
 
-  - ``query_gcmt``: Global Centroid Moment Tensor Catalog (https://www.globalcmt.org/), obtained via ISC (https://www.isc.ac.uk/)
+  - ``query_gcmt``: Global Centroid Moment Tensor Catalog (https://www.globalcmt.org/)
   - ``query_comcat``: ANSS ComCat (https://earthquake.usgs.gov/data/comcat/)
   - ``query_bsi``: Bollettino Sismico Italiano (https://bsi.ingv.it/)
   - ``query_gns``: GNS GeoNet New Zealand Catalog (https://www.geonet.org.nz/)
@@ -281,6 +291,20 @@ The seismicity catalog can be defined with the ``catalog`` parameter. It represe
 
 .. important::
   The main catalog will be stored, and consecutively filtered to the extent of each testing time-window, as well as to the experiment's spatial domain, and magnitude- and depth- ranges.
+
+**Catalog mode.** The catalog can also be given as ``{source: ..., mode: ...}``:
+
+.. code-block:: yaml
+
+   catalog:
+     source: query_bsi
+     mode: incremental
+   latency: 7days
+
+- ``mode: fixed`` (default) uses one catalog for the whole experiment. A queried catalog is downloaded once and stored as ``catalog.json``; plotting, exporting or reproducing never query the network. If you replace the catalog with a newer one, the results that depend on it become stale and are recomputed with ``--rerun-stale`` (see :ref:`running`).
+- ``mode: incremental`` downloads the catalog on every run and keeps each new version as a snapshot in ``results/catalogs``. A run whose download is identical to the last snapshot has nothing new to do. Each time window uses the catalog that was current when it was first forecast and tested, so new downloads only affect new windows and past results never change. Use it for experiments that run periodically as new catalogs appear: set ``end_date`` to the planned end of the experiment once, and each run processes what the catalog covers.
+
+A window is forecast once the catalog covers its start, and tested once it covers its end. The coverage of an incremental catalog is the time of its latest snapshot minus ``latency`` (e.g., ``7days``), the delay until the catalog is complete; a fixed catalog covers everything. Windows not covered yet stay pending.
 
 
 Input Data
@@ -327,7 +351,18 @@ The input data configuration is written in the reproducibility configuration fil
 Run Configuration
 -----------------
 
-The ``run_mode`` parameter allows to perform the experiment tasks in either ``sequential`` (default) or ``parallel``.
-The former is appropriate for staging and testing the experiment is working, whereas ``parallel`` is optimal for heavy computations when the experiment is set to production (e.g., real conditions)
+.. list-table::
+   :widths: 20 80
 
-The ``force_rerun`` makes the experiment recompute every forecast. Default is ``false``, which allows when instantiating the experiment to make a self-discovery of existing forecasts.
+   * - **run_mode**
+     - ``sequential`` (default) or ``parallel``. The former is appropriate for staging and testing the experiment, whereas ``parallel`` is optimal for heavy computations.
+   * - **executor**
+     - In parallel mode, ``threads`` (default) or ``processes``. Processes run CPU-heavy evaluations truly in parallel; each process loads the experiment once.
+   * - **seed**
+     - Experiment seed. Each evaluation whose function takes a ``seed``, and each model with ``seed`` in its ``func_kwargs``, gets its own seed derived from this one and its task, so results are the same whatever the run mode or the order of the tasks.
+   * - **force_rerun**
+     - Recompute every forecast and evaluation, even if the run ledger has them as done and unchanged. Default is ``false``.
+   * - **latency**
+     - Delay until the catalog is complete (see `Seismicity Catalog`_). Default: none.
+
+In parallel mode, tasks are started as long as the machine has room for them: the CPUs and memory each model run needs are estimated from its earlier runs (relative to the size of its input catalog), and checked against the memory the machine has free at that moment. A model's first run goes alone, and a run killed for lack of memory is retried alone. A model's ``resources`` (see :ref:`model_config`) overrides the estimate.
