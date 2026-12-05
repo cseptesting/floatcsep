@@ -118,7 +118,7 @@ class TestAdaptiveDispatch(unittest.TestCase):
         g.run_parallel(f, max_workers=4, cpus=4, estimate=lambda t: None)
         self.assertEqual(peak[0], 1)
 
-    def test_memory_budget(self):
+    def peak(self, free):
         live, peak = [0], [0]
 
         def work():
@@ -130,9 +130,16 @@ class TestAdaptiveDispatch(unittest.TestCase):
         g, f = TaskGraph(), Funcs()
         for i in range(4):
             f.add(g, work, "forecast", model=str(i))
-        g.run_parallel(f, max_workers=4, cpus=8, memory=10 << 30,
-                       estimate=lambda t: (1, 4 << 30))
-        self.assertEqual(peak[0], 2)
+        with patch("floatcsep.infrastructure.engine.free_memory", return_value=free):
+            g.run_parallel(f, max_workers=4, cpus=8, memory=10 << 30,
+                           estimate=lambda t: (1, 4 << 30))
+        return peak[0]
+
+    def test_memory_budget(self):
+        self.assertEqual(self.peak(free=100 << 30), 2)
+
+    def test_free_memory_checked_live(self):
+        self.assertEqual(self.peak(free=int(4.2 * 2**30)), 1)
 
     def test_out_of_memory_retried_alone(self):
         calls = []
