@@ -169,6 +169,9 @@ class Model(ABC):
         elif "func" in [*model_cfg.values()][0]:
             return TimeDependentModel.from_dict(model_cfg)
 
+        elif os.path.isdir(os.path.join(workdir, model_path)):
+            return TimeDependentModel.from_dict(model_cfg)
+
         else:
             return TimeIndependentModel.from_dict(model_cfg)
 

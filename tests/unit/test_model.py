@@ -585,3 +585,24 @@ class TestTimeDependentModel(TestModel):
         assert dumped_dict["end_date"] == "2020-01-02T00:00:00"
         assert dumped_dict["nested"] == {"a": 1, "b": 2, "c": 3}
         assert kwargs.get("indent") == 2
+
+
+class TestModelFactory(TestCase):
+
+    def test_class_from_path(self):
+        from floatcsep.model import Model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "td", "forecasts"))
+            Path(tmp, "ti.csv").touch()
+            cases = [
+                ({"model_path": "ti.csv"}, TimeIndependentModel),
+                ({"model_path": "td"}, TimeDependentModel),
+                ({"model_path": "td", "func": "run"}, TimeDependentModel),
+                ({"model_path": "missing.csv"}, TimeIndependentModel),
+            ]
+            for cfg, cls in cases:
+                cfg = {"m": {**cfg, "workdir": tmp}}
+                with patch.object(cls, "from_dict", return_value="ok") as m:
+                    self.assertEqual(Model.factory(cfg), "ok")
+                    m.assert_called_once()
