@@ -50,21 +50,7 @@ Each page keeps its state in the address, so a view can be linked, e.g. ``#/fore
 For example, ``https://<user>.github.io/<repo>/?embed=1&theme=light#/results``.
 
 
-Publishing on GitHub Pages
---------------------------
+Publishing
+----------
 
-An experiment kept in a GitHub repository can publish its dashboard with GitHub Pages, with no server. The dashboard lives on its own ``gh-pages`` branch, which holds only the exported files, so the experiment history stays clean.
-
-.. code-block:: console
-
-    $ floatcsep run config.yml
-    $ git worktree add --orphan -b gh-pages ../dashboard
-    $ floatcsep export config.yml -o ../dashboard
-    $ cd ../dashboard && touch .nojekyll && git add -A && git commit -m "dashboard"
-    $ git push -u origin gh-pages
-
-Then, on GitHub, open *Settings → Pages*, choose *Deploy from a branch*, branch ``gh-pages`` and folder ``/ (root)``. The dashboard appears at ``https://<user>.github.io/<repo>/`` about a minute later. To update it after a new run, export again into ``../dashboard``, commit and push.
-
-* ``git worktree add --orphan`` needs git 2.42 or newer.
-* The ``.nojekyll`` file is needed, otherwise GitHub Pages skips some files.
-* A GitHub Pages site may not exceed 1 GB. A time-independent experiment takes a few MB to a few tens of MB; a daily time-dependent experiment grows with the number of days and models (about 0.4 MB per model and day on the 7,682-cell California RELM grid), so long ones need a web server instead.
+To publish a dashboard on GitHub Pages and assess its FAIRness, see :ref:`deploying`.
