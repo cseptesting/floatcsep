@@ -891,9 +891,7 @@ class EnvironmentFactory:
                 f"Selected build environment ({build}) for this model is different than that of"
                 f" the experiment run. Consider selecting the same environment."
             )
-        if build in ["conda", "micromamba"] or (
-            not build and run_env in ["conda", "micromamba"]
-        ):
+        if build in ["conda", "micromamba"] or (not build and run_env == "conda"):
             return CondaManager(
                 base_name=f"{model_name}",
                 model_directory=os.path.abspath(model_path),
@@ -916,39 +914,16 @@ class EnvironmentFactory:
 
     @staticmethod
     def check_environment_type() -> Union[str, None]:
-        if "VIRTUAL_ENV" in os.environ:
-            log.info("Detected virtual environment.")
+        """
+        Detects the environment floatCSEP runs in from its interpreter, so it does not depend
+        on an activated shell (e.g. cron or systemd runs).
+
+        Returns:
+            'conda' if the interpreter belongs to a conda/mamba environment, 'venv' if it
+            belongs to a virtual environment, or None.
+        """
+        if os.path.isdir(os.path.join(sys.prefix, "conda-meta")):
+            return "conda"
+        if sys.prefix != sys.base_prefix or "VIRTUAL_ENV" in os.environ:
             return "venv"
-        try:
-            result = subprocess.run(
-                ["conda", "info"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            if result.returncode == 0:
-                log.info("Detected conda environment.")
-                return "conda"
-            else:
-                log.warning(
-                    "Conda command failed with return code: {}".format(result.returncode)
-                )
-        except FileNotFoundError:
-            log.warning("Conda not found in PATH.")
-
-        try:
-            result = subprocess.run(
-                ["micromamba", "info"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            if result.returncode == 0:
-                log.info("Detected micromamba environment.")
-                return "micromamba"
-            else:
-                log.warning(
-                    "Micromamba command failed with return code: {}".format(result.returncode)
-                )
-        except FileNotFoundError:
-            log.warning("Micromamba not found in PATH.")
-
         return None

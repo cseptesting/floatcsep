@@ -687,10 +687,6 @@ class TestDockerManagerWithSDK(unittest.TestCase):
         self.manager.install_dependencies()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestEnvNameSourceHash(unittest.TestCase):
 
     def setUp(self):
@@ -865,3 +861,26 @@ class TestDockerLazyClient(unittest.TestCase):
         m = DockerManager("model", "/tmp/nowhere")
         mock_from_env.assert_not_called()
         self.assertIs(m.client, mock_from_env.return_value)
+
+
+class TestCheckEnvironmentType(unittest.TestCase):
+
+    def test_venv_without_activation(self):
+        with tempfile.TemporaryDirectory() as prefix, patch.dict(os.environ, clear=True), \
+                patch("sys.prefix", prefix), patch("sys.base_prefix", "/usr"):
+            self.assertEqual(EnvironmentFactory.check_environment_type(), "venv")
+
+    def test_conda(self):
+        with tempfile.TemporaryDirectory() as prefix, patch.dict(os.environ, clear=True), \
+                patch("sys.prefix", prefix), patch("sys.base_prefix", prefix):
+            os.makedirs(os.path.join(prefix, "conda-meta"))
+            self.assertEqual(EnvironmentFactory.check_environment_type(), "conda")
+
+    def test_system_python(self):
+        with tempfile.TemporaryDirectory() as prefix, patch.dict(os.environ, clear=True), \
+                patch("sys.prefix", prefix), patch("sys.base_prefix", prefix):
+            self.assertIsNone(EnvironmentFactory.check_environment_type())
+
+
+if __name__ == "__main__":
+    unittest.main()
