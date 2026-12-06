@@ -4,7 +4,6 @@ the evaluation results and the front-end files. The folder can be served by any 
 server (``floatcsep serve``, ``python -m http.server``, GitHub Pages, ...).
 """
 
-import base64
 import json
 import logging
 import shutil
@@ -21,6 +20,7 @@ log = logging.getLogger("floatLogger")
 
 STATIC = Path(__file__).resolve().parent / "static"
 ARTIFACTS = Path(__file__).resolve().parents[1] / "artifacts"
+SPAN = 10.0
 
 
 def _dump(obj: Any, path: Path) -> None:
@@ -164,9 +164,9 @@ def export_catalog(experiment: Any, manifest: Dict[str, Any], out: Path) -> Opti
     }
 
 
-def _encode_rates(rates: np.ndarray) -> Dict[str, Any]:
+def _encode_rates(rates: np.ndarray):
     """
-    Cumulative rates per cell and magnitude threshold, as quantized log10 values.
+    Rates per cell and magnitude bin as quantized log10 values.
 
     Parameters
     ----------
@@ -175,28 +175,25 @@ def _encode_rates(rates: np.ndarray) -> Dict[str, Any]:
 
     Returns
     -------
-    dict
-        ``vmin``/``vmax`` in log10 units, ``totals`` per threshold, and ``data`` as a
-        base64 little-endian uint16 array (row-major, cells x thresholds). 0 means no rate,
-        1..65535 map linearly onto [vmin, vmax].
+    tuple
+        A header with ``vmin``/``vmax`` (log10 units) and ``totals`` (expected events at or
+        above each bin), and the uint8 bytes (row-major, cells x bins). 0 means no rate,
+        1..255 map linearly onto [vmin, vmax]. Rates more than ``SPAN`` decades below the
+        largest are stored as ``vmin``, which keeps the step under 0.04 decades (about 5%).
     """
-    cum = np.cumsum(rates[:, ::-1], axis=1)[:, ::-1]
-    pos = cum > 0
-    with np.errstate(divide="ignore"):
-        lg = np.where(pos, np.log10(np.where(pos, cum, 1.0)), np.nan)
+    totals = _round(np.cumsum(rates[:, ::-1], axis=1)[:, ::-1].sum(axis=0), 4)
+    pos = rates > 0
+    q = np.zeros(rates.shape, dtype=np.uint8)
     if not pos.any():
-        return {"vmin": 0.0, "vmax": 1.0, "totals": _round(cum.sum(axis=0), 4), "data": ""}
-    vmin, vmax = float(np.nanmin(lg)), float(np.nanmax(lg))
+        return {"vmin": 0.0, "vmax": 1.0, "totals": totals}, q.tobytes()
+    lg = np.log10(rates[pos])
+    vmax = float(lg.max())
+    vmin = max(float(lg.min()), vmax - SPAN)
+    lg = np.maximum(lg, vmin)
     if vmax <= vmin:
         vmax = vmin + 1.0
-    q = np.zeros(lg.shape, dtype=np.uint16)
-    q[pos] = np.round((lg[pos] - vmin) / (vmax - vmin) * 65534).astype(np.uint16) + 1
-    return {
-        "vmin": vmin,
-        "vmax": vmax,
-        "totals": _round(cum.sum(axis=0), 4),
-        "data": base64.b64encode(q.astype("<u2").tobytes()).decode("ascii"),
-    }
+    q[pos] = np.round((lg - vmin) / (vmax - vmin) * 254).astype(np.uint8) + 1
+    return {"vmin": vmin, "vmax": vmax, "totals": totals}, q.tobytes()
 
 
 def _read_rates(fc: Any):
@@ -243,21 +240,25 @@ def export_forecasts(experiment: Any, manifest: Dict[str, Any], out: Path) -> No
             if rates is None:
                 continue
 
+            head, data = _encode_rates(rates)
+            rel = f"forecasts/{mrec['id']}_{win['id']}"
+            (out / "forecasts").mkdir(parents=True, exist_ok=True)
+            (out / f"{rel}.bin").write_bytes(data)
             rec = {
                 "model": mrec["id"],
                 "window": win["id"],
                 "mags": _round(mags, 3),
                 "n_cells": int(rates.shape[0]),
-                **_encode_rates(rates),
+                "data": f"{rel}.bin",
+                **head,
             }
             origins = np.asarray(fregion.origins(), dtype=float)
             if ref is not None and origins.shape == ref.shape and np.allclose(origins, ref):
                 rec["grid"] = "region"
             else:
                 rec["grid"] = {"dh": float(fregion.dh), "origins": _round(origins, 5)}
-            rel = f"forecasts/{mrec['id']}_{win['id']}.json"
-            _dump(rec, out / rel)
-            mrec["forecasts"][win["id"]] = rel
+            _dump(rec, out / f"{rel}.json")
+            mrec["forecasts"][win["id"]] = f"{rel}.json"
             mrec["totals"][win["id"]] = rec["totals"]
             mrec.setdefault("mags", rec["mags"])
             log.info(f"\tForecast {model.name} / {win['label']}")

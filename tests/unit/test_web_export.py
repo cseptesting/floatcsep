@@ -1,4 +1,3 @@
-import base64
 import json
 
 import numpy as np
@@ -7,16 +6,17 @@ from floatcsep.postprocess.web.export import _encode_rates, _summary, _outline, 
 
 
 def test_encode_rates_roundtrip():
-    rates = np.array([[1.0, 0.5, 0.0], [0.0, 0.0, 0.0], [0.01, 0.02, 0.03]])
-    enc = _encode_rates(rates)
-    q = np.frombuffer(base64.b64decode(enc["data"]), dtype="<u2").reshape(3, 3)
+    rates = np.array([[1.0, 0.5, 0.0], [0.0, 0.0, 0.0], [0.01, 0.02, 0.03], [1e-15, 0.0, 0.0]])
+    head, data = _encode_rates(rates)
+    q = np.frombuffer(data, dtype=np.uint8).reshape(4, 3)
     cum = np.cumsum(rates[:, ::-1], axis=1)[:, ::-1]
 
     assert (q[1] == 0).all()
     assert q[0, 2] == 0 and q[0, 1] > 0
-    decoded = enc["vmin"] + (q[q > 0] - 1) / 65534 * (enc["vmax"] - enc["vmin"])
-    np.testing.assert_allclose(10**decoded, cum[cum > 0], rtol=1e-3)
-    np.testing.assert_allclose(enc["totals"], cum.sum(axis=0), atol=1e-4)
+    assert q[3, 0] == 1 and head["vmin"] == head["vmax"] - 10
+    decoded = head["vmin"] + (q[:3][q[:3] > 0] - 1) / 254 * (head["vmax"] - head["vmin"])
+    np.testing.assert_allclose(10**decoded, rates[:3][rates[:3] > 0], rtol=0.05)
+    np.testing.assert_allclose(head["totals"], cum.sum(axis=0), atol=1e-4)
 
 
 def test_summary_shapes():

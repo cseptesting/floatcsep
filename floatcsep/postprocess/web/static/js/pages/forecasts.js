@@ -1,4 +1,4 @@
-import { el, panel, select, field, fmt, getJSON, makeMap, outlineStyle, css, decodeU16, cellValue, doiBadge, seriesColor, debounce } from "../util.js";
+import { el, panel, select, field, fmt, getJSON, getBytes, makeMap, outlineStyle, css, doiBadge, seriesColor, debounce } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
 import { GridLayer, drawColorbar } from "../gridlayer.js";
 
@@ -10,29 +10,23 @@ async function loadForecast(m, modelId, winId) {
   if (!rel) return null;
   const raw = await getJSON(rel);
   if (!raw._q) {
-    raw._q = decodeU16(raw.data || "");
-    raw.data = "";
+    raw._q = await getBytes(raw.data);
+    raw._lut = Float64Array.from({ length: 256 }, (_, q) => (q ? Math.pow(10, raw.vmin + ((q - 1) / 254) * (raw.vmax - raw.vmin)) : 0));
   }
-  return { q: raw._q, nm: raw.mags.length, vmin: raw.vmin, vmax: raw.vmax, mags: raw.mags, totals: raw.totals, n: raw.n_cells, grid: raw.grid };
+  return { q: raw._q, lut: raw._lut, nm: raw.mags.length, vmin: raw.vmin, vmax: raw.vmax, mags: raw.mags, totals: raw.totals, n: raw.n_cells, grid: raw.grid };
 }
 
-/** log10 rate per cell for magnitude bins k0..k1, from the cumulative N(>=M) values. */
+/** log10 rate per cell summed over magnitude bins k0..k1. */
 function valuesAt(fc, k0, k1) {
   const out = new Float32Array(fc.n);
   const finite = [];
-  const last = k1 >= fc.nm - 1;
+  const hi = Math.min(k1, fc.nm - 1);
   for (let i = 0; i < fc.n; i++) {
-    const a = cellValue(fc, i, k0);
-    let v = a;
-    if (!last && Number.isFinite(a)) {
-      const b = cellValue(fc, i, k1 + 1);
-      if (Number.isFinite(b)) {
-        const d = Math.pow(10, a) - Math.pow(10, b);
-        v = d > 0 ? Math.log10(d) : NaN;
-      }
-    }
+    let s = 0;
+    for (let k = k0; k <= hi; k++) s += fc.lut[fc.q[i * fc.nm + k]];
+    const v = s > 0 ? Math.log10(s) : NaN;
     out[i] = v;
-    if (Number.isFinite(v)) finite.push(v);
+    if (s > 0) finite.push(v);
   }
   finite.sort((a, b) => a - b);
   const count = finite.length;

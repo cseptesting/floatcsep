@@ -141,16 +141,10 @@ export function poissonQuantiles(lambda, probs) {
 }
 
 // forecast decoding
-export function decodeU16(b64) {
-  const bin = atob(b64);
-  const buf = new ArrayBuffer(bin.length);
-  const u8 = new Uint8Array(buf);
-  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-  return new Uint16Array(buf);
-}
-export function cellValue(fc, i, k) {
-  const q = fc.q[i * fc.nm + k];
-  return q ? fc.vmin + ((q - 1) / 65534) * (fc.vmax - fc.vmin) : NaN;
+export async function getBytes(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status} ${url}`);
+  return new Uint8Array(await r.arrayBuffer());
 }
 
 // grid index: lon/lat -> cell index
