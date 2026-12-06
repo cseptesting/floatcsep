@@ -167,6 +167,11 @@ export function downloadCSV(name, header, rows) {
   a.remove();
 }
 
+/** Writes the page state into the URL hash without reloading, so the view can be linked. */
+export function keep(page, params) {
+  history.replaceState(null, "", `#/${page}?${new URLSearchParams(params)}`);
+}
+
 export function debounce(fn, ms = 80) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };

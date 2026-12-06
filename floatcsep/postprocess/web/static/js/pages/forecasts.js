@@ -1,4 +1,4 @@
-import { el, panel, select, field, fmt, getJSON, getBytes, makeMap, outlineStyle, css, doiBadge, seriesColor, debounce } from "../util.js";
+import { el, panel, select, field, fmt, getJSON, getBytes, makeMap, outlineStyle, css, doiBadge, seriesColor, debounce, keep } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
 import { GridLayer, drawColorbar } from "../gridlayer.js";
 
@@ -42,7 +42,9 @@ export async function render(root, ctx) {
   }
   const grid = ctx.gridPromise ? await ctx.gridPromise : null;
   const mags = m.magnitudes || [];
-  const state = { model: models[0].id, win: Object.keys(models[0].forecasts)[0], k: 0, k1: Math.max(0, mags.length - 1), range: null, lock: false, showCat: true };
+  const p = ctx.params || {};
+  const pm = models.find((x) => x.id === p.model) || models[0];
+  const state = { model: pm.id, win: pm.forecasts[p.win] ? p.win : Object.keys(pm.forecasts)[0], k: 0, k1: Math.max(0, mags.length - 1), range: null, lock: false, showCat: true };
   let fc = null, cur = null, catalog = null;
   const thr = () => (fc ? fc.mags : mags)[state.k];
   const dm = mags.length > 1 ? +(mags[1] - mags[0]).toFixed(4) : (r.mag_bin || 0.1);
@@ -247,6 +249,7 @@ export async function render(root, ctx) {
   }
 
   async function refresh() {
+    keep("forecasts", { model: state.model, win: state.win });
     drawModelMeta();
     document.getElementById("cb-note").textContent = "loading…";
     fc = await loadForecast(m, state.model, state.win).catch((e) => { console.error(e); return null; });

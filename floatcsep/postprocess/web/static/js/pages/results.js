@@ -1,4 +1,4 @@
-import { el, panel, seg, select, field, fmt, getJSON, css, seriesColor, poissonPmf, poissonQuantiles, percentile } from "../util.js";
+import { el, panel, seg, select, field, fmt, getJSON, css, seriesColor, poissonPmf, poissonQuantiles, percentile, keep } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
 
 let charts = [], onTheme = null;
@@ -48,7 +48,13 @@ export async function render(root, ctx) {
     root.append(el("div", { class: "empty span-12" }, "The results folder has no evaluation files yet."));
     return;
   }
-  const state = { test: tests[0].id, win: windows[windows.length - 1].id, alpha: 0.05, view: "window", figure: false, pick: null };
+  const p = ctx.params || {};
+  const td = m.experiment.exp_class === "Time-Dependent" && windows.length > 1;
+  const state = {
+    test: tests.some((t) => t.id === p.test) ? p.test : tests[0].id,
+    win: wIdx[p.win] !== undefined ? p.win : windows[windows.length - 1].id,
+    alpha: 0.05, view: p.view === "window" || p.view === "time" ? p.view : (td ? "time" : "window"), figure: false, pick: null,
+  };
   const testOf = () => tests.find((t) => t.id === state.test);
   const recs = () => index.filter((r) => r.test === state.test);
   const winRecs = () => recs().filter((r) => r.window === state.win);
@@ -394,6 +400,7 @@ export async function render(root, ctx) {
   }
 
   function update() {
+    keep("results", { test: state.test, win: state.win, view: state.view });
     const t = testOf();
     testInfoDraw();
     const seqLike = t.type === "sequential" || t.type === "sequential_comparative";
