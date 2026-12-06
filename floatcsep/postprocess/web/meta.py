@@ -1,16 +1,17 @@
 """
 Citation and FAIR metadata for the dashboard.
 
-Reads the caches written by ``fetch_citations.py`` (``citation_cache.json``) and
-``fetch_fuji.py`` (``fuji_cache.json``) when they exist, and falls back to a citation built
-from the experiment fields otherwise. Both caches are keyed by ``https://doi.org/<doi>``.
+Both come from files named in the configuration, under ``postprocess: dashboard:``
+(``citation`` and ``fair``, paths relative to the configuration file). A file holds either
+one record or records keyed by ``https://doi.org/<doi>``. Without a citation file, the
+citation is built from the experiment fields.
 """
 
 import datetime
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 PUBLISHER = "Collaboratory for the Study of Earthquake Predictability (CSEP)"
 
@@ -22,24 +23,20 @@ def _doi_url(doi: Optional[str]) -> str:
     return doi if doi.startswith("http") else f"https://doi.org/{doi}"
 
 
-def find_cache(name: str, roots: List[Path]) -> Dict[str, Any]:
-    for root in roots:
-        for d in [root, *root.parents][:4]:
-            p = d / name
-            if p.exists():
-                try:
-                    return json.loads(p.read_text())
-                except Exception:
-                    return {}
-    return {}
+def read_record(path: Optional[Path], doi: Optional[str]) -> Optional[Dict[str, Any]]:
+    """The record for ``doi`` in a JSON file, or the whole file when it is not keyed by DOI."""
+    if path is None or not path.exists():
+        return None
+    data = json.loads(path.read_text())
+    url = _doi_url(doi)
+    return data.get(url, data) if url and isinstance(data, dict) else data
 
 
-def citation(exp: Dict[str, Any], cache: Dict[str, Any]) -> Dict[str, str]:
+def citation(exp: Dict[str, Any], hit: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """APA, BibTeX and RIS strings for the experiment."""
     url = _doi_url(exp.get("doi"))
-    hit = cache.get(url) if url else None
     if hit and any(hit.get(k) for k in ("apa", "bibtex", "ris")):
-        return {k: hit.get(k, "") for k in ("apa", "bibtex", "ris")} | {"source": "DataCite"}
+        return {k: hit.get(k, "") for k in ("apa", "bibtex", "ris")} | {"source": "citation file"}
 
     name = exp.get("name") or "Experiment"
     authors = exp.get("authors") or "CSEP Working Group"
@@ -61,13 +58,11 @@ def citation(exp: Dict[str, Any], cache: Dict[str, Any]) -> Dict[str, str]:
     return {"apa": apa, "bibtex": bibtex, "ris": "\n".join(ris), "source": "experiment fields"}
 
 
-def fair_scores(doi: Optional[str], cache: Dict[str, Any]) -> Optional[Dict[str, float]]:
-    """F, A, I, R and FAIR percentages from an F-UJI assessment, if cached."""
-    url = _doi_url(doi)
-    res = cache.get(url) if url else None
+def fair_scores(res: Optional[Dict[str, Any]]) -> Optional[Dict[str, float]]:
+    """F, A, I, R and FAIR percentages from an F-UJI assessment or a plain record."""
     if not isinstance(res, dict):
         return None
-    pct = (res.get("summary") or {}).get("score_percent")
+    pct = (res.get("summary") or {}).get("score_percent", res)
     if not isinstance(pct, dict):
         return None
     out = {k: float(pct[k]) for k in ("F", "A", "I", "R", "FAIR") if pct.get(k) is not None}

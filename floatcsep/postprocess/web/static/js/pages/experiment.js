@@ -113,7 +113,7 @@ function citeBlock(e) {
   } }, "Copy");
   const fmtSeg = seg([["apa", "APA"], ["bibtex", "BibTeX"], ["ris", "RIS"]], "apa", (v) => { box.value = c[v] || ""; });
   return panel("Citation", el("div", { class: "stack", style: { gap: "8px" } },
-    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, fmtSeg, copy, el("span", { class: "note", style: { marginLeft: "auto" } }, `Source: ${c.source === "DataCite" ? "DataCite" : "experiment metadata"}`)),
+    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, fmtSeg, copy, el("span", { class: "note", style: { marginLeft: "auto" } }, `Source: ${c.source}`)),
     box));
 }
 

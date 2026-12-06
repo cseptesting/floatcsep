@@ -14,7 +14,7 @@ import numpy as np
 
 from floatcsep.utils.helpers import timewindow2str
 from .manifest import build_manifest
-from .meta import citation, fair_scores, find_cache
+from .meta import citation, fair_scores, read_record
 
 log = logging.getLogger("floatLogger")
 
@@ -399,10 +399,11 @@ def export_experiment(
     log.info(f"Exporting dashboard to {out}")
 
     manifest = build_manifest(experiment)
-    roots = [Path.cwd(), Path(reg.workdir).resolve(), Path(__file__).resolve().parents[3]]
+    opts = (experiment.postprocess or {}).get("dashboard") or {}
+    path = lambda k: Path(reg.abs(opts[k])) if opts.get(k) else None
     exp = manifest["experiment"]
-    exp["citation"] = citation(exp, find_cache("citation_cache.json", roots))
-    exp["fair"] = fair_scores(exp.get("doi"), find_cache("fuji_cache.json", roots))
+    exp["citation"] = citation(exp, read_record(path("citation"), exp.get("doi")))
+    exp["fair"] = fair_scores(read_record(path("fair"), exp.get("doi")))
     manifest["grid"] = export_grid(getattr(experiment, "region", None), out)
     manifest["catalog"] = export_catalog(experiment, manifest, out)
     if forecasts:

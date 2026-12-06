@@ -43,3 +43,21 @@ def test_outline_is_single_polygon():
 def test_static_files_present():
     for rel in ["index.html", "js/app.js", "css/app.css", "vendor/leaflet/leaflet.js", "vendor/echarts/echarts.min.js"]:
         assert (STATIC / rel).exists(), rel
+
+
+def test_citation_and_fair_files(tmp_path):
+    from floatcsep.postprocess.web.meta import citation, fair_scores, read_record
+
+    doi = "10.5281/zenodo.1"
+    f = tmp_path / "fair.json"
+    f.write_text(json.dumps({f"https://doi.org/{doi}": {"summary": {"score_percent": {"F": 80, "FAIR": 70}}}}))
+    assert fair_scores(read_record(f, doi)) == {"F": 80.0, "FAIR": 70.0}
+    f.write_text(json.dumps({"F": 50, "A": 60}))
+    assert fair_scores(read_record(f, doi)) == {"F": 50.0, "A": 60.0}
+    assert read_record(tmp_path / "none.json", doi) is None
+
+    exp = {"name": "Test", "authors": "A, B", "doi": doi, "last_run": "2026-01-01"}
+    assert citation(exp, None)["source"] == "experiment fields"
+    c = tmp_path / "cite.json"
+    c.write_text(json.dumps({"apa": "A (2026). Test.", "bibtex": "@misc{x}", "ris": "TY  - DATA"}))
+    assert citation(exp, read_record(c, doi))["apa"] == "A (2026). Test."
