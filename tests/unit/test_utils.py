@@ -136,12 +136,10 @@ class TimeUtilsTest(unittest.TestCase):
             ),
             [(datetime(2010, 1, 1, 0, 0), datetime(2020, 1, 1, 0, 0))],
         )
-        self.assertEqual(
+        with self.assertRaises(ValueError):
             time_windows_td(
                 start_date=start, end_date=end, horizon="12-years", timeoffset="10-years"
-            ),
-            [(datetime(2010, 1, 1, 0, 0), datetime(2022, 1, 1, 0, 0))],
-        )
+            )
         self.assertEqual(
             time_windows_td(
                 start_date=start, end_date=end, horizon="5-years", timeoffset="5-years"
@@ -158,7 +156,6 @@ class TimeUtilsTest(unittest.TestCase):
             [
                 (datetime(2010, 1, 1, 0, 0), datetime(2015, 1, 1, 0, 0)),
                 (datetime(2013, 1, 1, 0, 0), datetime(2018, 1, 1, 0, 0)),
-                (datetime(2016, 1, 1, 0, 0), datetime(2021, 1, 1, 0, 0)),
             ],
         )
         self.assertEqual(
@@ -172,7 +169,6 @@ class TimeUtilsTest(unittest.TestCase):
                 (datetime(2010, 1, 1, 0, 0), datetime(2010, 1, 15, 0, 0)),
                 (datetime(2010, 1, 8, 0, 0), datetime(2010, 1, 22, 0, 0)),
                 (datetime(2010, 1, 15, 0, 0), datetime(2010, 1, 29, 0, 0)),
-                (datetime(2010, 1, 22, 0, 0), datetime(2010, 2, 5, 0, 0)),
             ],
         )
         self.assertEqual(
@@ -188,6 +184,50 @@ class TimeUtilsTest(unittest.TestCase):
                 (datetime(2012, 1, 1, 0, 0), datetime(2015, 1, 1, 0, 0)),
             ],
         )
+
+    def test_time_windows_td_offset(self):
+        windows = time_windows_td(
+            start_date=datetime(2020, 1, 1),
+            end_date=datetime(2020, 1, 10),
+            horizon="7-days",
+            offset="1-days",
+        )
+        self.assertEqual(len(windows), 3)
+        self.assertEqual(windows[-1], (datetime(2020, 1, 3), datetime(2020, 1, 10)))
+
+    def test_time_windows_td_calendar(self):
+        windows = time_windows_td(start_date=datetime(2020, 1, 15), intervals=3, horizon="1-months")
+        self.assertEqual(
+            [w[0] for w in windows],
+            [datetime(2020, 1, 15), datetime(2020, 2, 15), datetime(2020, 3, 15)],
+        )
+        windows = time_windows_td(start_date=datetime(2020, 1, 1), intervals=2, horizon="1-weeks")
+        self.assertEqual(windows[0], (datetime(2020, 1, 1), datetime(2020, 1, 8)))
+        windows = time_windows_ti(start_date=datetime(2010, 1, 1), intervals=2, horizon="2.5-years")
+        self.assertEqual(windows[1], (datetime(2012, 7, 1), datetime(2015, 1, 1)))
+
+    def test_time_windows_td_partial(self):
+        with self.assertLogs("floatLogger", level="WARNING") as logs:
+            windows = time_windows_td(
+                start_date=datetime(2020, 1, 1), end_date=datetime(2020, 1, 10), horizon="4-days"
+            )
+        self.assertEqual(len(windows), 2)
+        self.assertIn("2020-01-09_2020-01-13", logs.output[0])
+
+    def test_read_time_config_values(self):
+        from datetime import date
+
+        cfg = read_time_cfg(
+            {"start_date": date(2020, 1, 1), "end_date": date(2020, 1, 4), "horizon": 1,
+             "offset": "1day", "exp_class": "time-dependent"}
+        )
+        self.assertEqual(cfg["exp_class"], "td")
+        self.assertEqual(cfg["horizon"], "1-days")
+        self.assertEqual(len(cfg["time_windows"]), 3)
+        cfg = read_time_cfg({"start_date": datetime(2010, 1, 1), "horizon": 1.0, "intervals": 2})
+        self.assertEqual(cfg["time_windows"][1], (datetime(2011, 1, 1), datetime(2012, 1, 1)))
+        with self.assertRaises(ValueError):
+            read_time_cfg({"start_date": datetime(2010, 1, 1), "exp_class": "x"})
 
     def test_read_time_config(self):
         start = datetime(2014, 1, 1)

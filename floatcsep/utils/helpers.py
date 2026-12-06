@@ -46,7 +46,6 @@ import floatcsep.utils.accessors
 import floatcsep.utils.file_io
 
 _UNITS = ["years", "months", "weeks", "days"]
-_PD_FORMAT = ["YS", "MS", "W", "D"]
 
 
 log = logging.getLogger("floatLogger")
@@ -188,16 +187,16 @@ def source_version(path: Union[str, Path], skip: Sequence[str] = ("input", "fore
 
 def parse_timedelta_string(window, exp_class="ti"):
     """
-    Parses a float or string representing the testing time window length.
+    Parses a number or string representing the length of a time window.
 
     Note:
 
-        Time-independent experiments defaults to `year` as time unit whereas
-        time-dependent to `days`
+        Numbers without unit are taken as years in time-independent experiments and as days in
+        time-dependent ones.
 
     Args:
 
-        window (str, int): length of the time window
+        window (str, int, float): length of the time window (e.g. ``1-days``, ``2.5 years``)
         exp_class (str): experiment class
 
     Returns:
@@ -205,23 +204,34 @@ def parse_timedelta_string(window, exp_class="ti"):
         Formatted :py:class:`str` representing the length and
         unit (year, month, week, day) of the time window
     """
+    if window is None:
+        return None
+    if isinstance(window, (int, float)) and not isinstance(window, bool):
+        unit = "years" if exp_class == "ti" else "days"
+        return f"{window:g}-{unit}"
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-?\s*([a-zA-Z]+)\s*", str(window))
+    units = [u for u in _UNITS if match and match.group(2).lower().rstrip("s") == u[:-1]]
+    if not units:
+        raise ValueError(
+            f"Time window '{window}' is misspecified. Try the amount followed by the time unit"
+            " (e.g. 1 day, 1 months, 3 years)"
+        )
+    return f"{match.group(1)}-{units[0]}"
 
-    if isinstance(window, str):
-        try:
-            n, unit_ = [i for i in re.split(r"(\d+)", window) if i]
-            unit = [i for i in [j[:-1] for j in _UNITS] if i in unit_.lower()][0]
-            return f"{n}-{unit}s"
 
-        except (ValueError, IndexError):
-            raise ValueError(
-                "Time window is misspecified. "
-                "Try the amount followed by the time unit "
-                "(e.g. 1 day, 1 months, 3 years)"
-            )
-    elif isinstance(window, float):
-        n = window
-        unit = "year" if exp_class == "ti" else "day"
-        return f"{n}-{unit}s"
+def _time_offset(window: str) -> Union[pandas.DateOffset, pandas.Timedelta]:
+    """
+    Converts a time window string (e.g. ``7-days``) into a pandas offset. Months and years are
+    calendar offsets, so windows keep the day of the month of their start.
+    """
+    n, unit = window.split("-")
+    n = float(n)
+    if unit in ("days", "weeks"):
+        return pandas.Timedelta(**{unit: n})
+    months = n * 12 if unit == "years" else n
+    if not float(months).is_integer():
+        raise ValueError(f"Time window '{window}' must be a whole number of months")
+    return pandas.DateOffset(months=int(months))
 
 
 def read_time_cfg(time_config, **kwargs):
@@ -244,14 +254,22 @@ def read_time_cfg(time_config, **kwargs):
     if time_config is None:
         time_config = {}
 
-    experiment_class = time_config.get("exp_class", kwargs.get("exp_class", "ti"))
+    time_config.update({i: j for i, j in kwargs.items() if i in _attrs})
+    experiment_class = str(time_config.get("exp_class", "ti")).lower().replace("-", "_")
+    experiment_class = {"time_independent": "ti", "time_dependent": "td"}.get(
+        experiment_class, experiment_class
+    )
+    if experiment_class not in ("ti", "td"):
+        raise ValueError(f"exp_class must be 'ti' or 'td', not '{time_config['exp_class']}'")
     time_config["exp_class"] = experiment_class
 
-    time_config.update({i: j for i, j in kwargs.items() if i in _attrs})
-    if "horizon" in time_config.keys():
-        time_config["horizon"] = parse_timedelta_string(time_config["horizon"])
-    if "offset" in time_config.keys():
-        time_config["offset"] = parse_timedelta_string(time_config["offset"])
+    for key in ("start_date", "end_date"):
+        value = time_config.get(key)
+        if isinstance(value, date) and not isinstance(value, datetime):
+            time_config[key] = datetime.combine(value, time(0))
+    for key in ("horizon", "offset"):
+        if time_config.get(key) is not None:
+            time_config[key] = parse_timedelta_string(time_config[key], experiment_class)
 
     if not time_config.get("time_windows"):
         if experiment_class == "ti":
@@ -493,9 +511,9 @@ def time_windows_ti(
 
         The following argument combinations are possible:
             - (start_date, end_date)
-            - (start_date, end_date, timeintervals)
+            - (start_date, end_date, intervals)
             - (start_date, end_date, horizon)
-            - (start_date, timeintervals, horizon)
+            - (start_date, intervals, horizon)
 
     Args:
         start_date (datetime.datetime): Start of the experiment
@@ -509,141 +527,91 @@ def time_windows_ti(
         List of tuples containing the lower and upper boundaries of each
         testing window, as :py:class:`datetime.datetime`.
     """
-    frequency = None
-
-    if (intervals is None) and (horizon is None):
+    if intervals is None and horizon is None:
         intervals = 1
-    elif horizon:
-        n, unit = horizon.split("-")
-        frequency = f"{n}{_PD_FORMAT[_UNITS.index(unit)]}"
-
-    periods = intervals + 1 if intervals else intervals
-    try:
-        timelimits = pandas.date_range(
-            start=start_date, end=end_date, periods=periods, freq=frequency
-        )
-        timelimits = timelimits.to_pydatetime()
-    except ValueError as e_:
-        raise ValueError(
-            "The following experiment parameters combinations are possible:\n"
-            "   (start_date, end_date)\n"
-            "   (start_date, end_date, intervals)\n"
-            "   (start_date, end_date, timewindow)\n"
-            "   (start_date, intervals, timewindow)\n",
-            e_,
-        )
-
-    if growth == "incremental":
-        return [(i, j) for i, j in zip(timelimits[:-1], timelimits[1:])]
-
-    elif growth == "cumulative":
-        return [(timelimits[0], i) for i in timelimits[1:]]
+    windows = time_windows_td(start_date, end_date, intervals=intervals, horizon=horizon)
+    if growth == "cumulative":
+        return [(windows[0][0], i[1]) for i in windows]
+    return windows
 
 
 def time_windows_td(
-    start_date=None, end_date=None, timeintervals=None, horizon=None, timeoffset=None, **_
+    start_date=None,
+    end_date=None,
+    intervals=None,
+    horizon=None,
+    offset=None,
+    timeintervals=None,
+    timeoffset=None,
+    **_,
 ):
     """
     Creates the testing intervals for a time-dependent experiment.
 
+    A window of length ``horizon`` starts at ``start_date`` and every ``offset`` after it (e.g.
+    7-day forecasts issued every day with ``horizon: 7-days`` and ``offset: 1-days``). Windows
+    end at or before ``end_date``. Month and year lengths are calendar offsets from the start.
+
     Note:
         The following are combinations are possible:
-            - (start_date, end_date, timeintervals)
+            - (start_date, end_date, intervals)
             - (start_date, end_date, horizon)
-            - (start_date, timeintervals, horizon)
-            - (start_date,  end_date, horizon, timeoffset)
-            - (start_date,  timeinvervals, horizon, timeoffset)
+            - (start_date, intervals, horizon)
+            - (start_date, end_date, horizon, offset)
+            - (start_date, intervals, horizon, offset)
 
     Args:
         start_date (datetime.datetime): Start of the experiment
         end_date  (datetime.datetime): End of the experiment
-        timeintervals (int): number of intervals to discretize the time span
+        intervals (int): number of time windows. Without horizon, the time span is divided
+            into equal windows.
         horizon (str): time length of each time window
-        timeoffset (str): Offset between consecutive forecast.
-                          if None or timeoffset=horizon, windows are
-                          non-overlapping
+        offset (str): time between the start of consecutive windows. If None or equal to
+            horizon, windows do not overlap.
+        timeintervals (int): former name of ``intervals``
+        timeoffset (str): former name of ``offset``
 
     Returns:
         List of tuples containing the lower and upper boundaries of each
         testing window, as :py:class:`datetime.datetime`.
     """
+    intervals = intervals or timeintervals
+    offset = offset or timeoffset
+    combinations = (
+        "The following experiment parameters combinations are possible:\n"
+        "   (start_date, end_date, intervals)\n"
+        "   (start_date, end_date, horizon)\n"
+        "   (start_date, intervals, horizon)\n"
+        "   (start_date, end_date, horizon, offset)\n"
+        "   (start_date, intervals, horizon, offset)\n"
+    )
+    if start_date is None or (horizon is None and (offset or not (end_date and intervals))):
+        raise ValueError(combinations)
+    if horizon is None:
+        edges = pandas.date_range(start_date, end_date, periods=intervals + 1).to_pydatetime()
+        return list(zip(edges[:-1], edges[1:]))
+    if not (end_date or intervals):
+        raise ValueError(combinations)
 
-    frequency = parse_timedelta_string(horizon)
-    offset = parse_timedelta_string(timeoffset)
-
-    if frequency:
-        n, unit = frequency.split("-")
-        frequency = f"{n}{_PD_FORMAT[_UNITS.index(unit)]}"
-    if offset:
-        n, unit = offset.split("-")
-        offset = f"{n}{_PD_FORMAT[_UNITS.index(unit)]}"
-
-    periods = timeintervals + 1 if timeintervals else timeintervals
+    start = pandas.Timestamp(start_date)
+    end = pandas.Timestamp(end_date) if end_date else None
+    length = _time_offset(parse_timedelta_string(horizon, "td"))
+    step = _time_offset(parse_timedelta_string(offset, "td")) if offset else length
 
     windows = []
-
-    if start_date and end_date and horizon and timeoffset:
-
-        current_start = start_date
-        current_end = start_date
-        while current_end < end_date:
-            next_window = pandas.date_range(
-                start=current_start, periods=2, freq=frequency
-            ).tolist()
-
-            current_end = next_window[1]
-
-            windows.append((current_start, current_end))
-
-            current_start = pandas.date_range(start=current_start, periods=2, freq=offset)[
-                1
-            ].to_pydatetime()
-
-    elif start_date and timeintervals and horizon and timeoffset:
-
-        for _ in range(timeintervals):
-            next_window = pandas.date_range(
-                start=start_date, periods=2, freq=frequency
-            ).tolist()
-            lower_bound = start_date
-            upper_bound = next_window[1]
-            windows.append((lower_bound, upper_bound))
-            start_date = pandas.date_range(start=start_date, periods=2, freq=offset)[
-                1
-            ].to_pydatetime()
-
-    elif start_date and end_date and timeintervals:
-        if timeintervals == 1:
-            log.warning("Only 1 time window is presentL. Consider using exp_class: ti")
-
-        timelimits = pandas.date_range(
-            start=start_date, end=end_date, periods=periods, freq=frequency
-        ).tolist()
-        windows = [(i, j) for i, j in zip(timelimits[:-1], timelimits[1:])]
-
-    # Case 2: (start_date, end_date, horizon)
-    elif start_date and end_date and horizon:
-        timelimits = pandas.date_range(
-            start=start_date, end=end_date, periods=periods, freq=frequency
-        ).tolist()
-        windows = [(i, j) for i, j in zip(timelimits[:-1], timelimits[1:])]
-
-    # Case 3: (start_date, timeintervals, horizon)
-    elif start_date and timeintervals and horizon:
-        timelimits = pandas.date_range(
-            start=start_date, end=end_date, periods=periods, freq=frequency
-        ).tolist()
-        windows = [(i, j) for i, j in zip(timelimits[:-1], timelimits[1:])]
-
-    else:
-        raise ValueError(
-            "The following experiment parameters combinations are possible:\n"
-            "   (start_date, end_date, timeintervals)\n"
-            "   (start_date, end_date, horizon)\n"
-            "   (start_date, timeintervals, horizon)\n"
-            "   (start_date, end_date, horizon, timeoffset)\n"
-            "   (start_date, timeinvervals, horizon, timeoffset)\n"
-        )
+    while not intervals or len(windows) < intervals:
+        lower = start + step * len(windows)
+        upper = lower + length
+        if end is not None and upper > end:
+            if lower < end:
+                win = timewindow2str([lower.to_pydatetime(), upper.to_pydatetime()])
+                log.warning(
+                    f"Time window {win} ends after end_date {end_date} and is not tested"
+                )
+            break
+        windows.append((lower.to_pydatetime(), upper.to_pydatetime()))
+    if not windows:
+        raise ValueError(f"No time window of length {horizon} fits before end_date {end_date}")
     return windows
 
 
