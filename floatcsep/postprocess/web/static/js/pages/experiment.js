@@ -1,4 +1,4 @@
-import { el, panel, seg, fmt, doiBadge, makeMap, outlineStyle, seriesColor, css } from "../util.js";
+import { el, panel, seg, fmt, doiBadge, makeMap, outlineStyle, seriesColor, css, getJSON } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
 import { GridLayer } from "../gridlayer.js";
 
@@ -192,15 +192,25 @@ export async function render(root, ctx) {
   map = makeMap(mapNode);
   if (r.bbox) map.fitBounds([[r.bbox[1], r.bbox[0]], [r.bbox[3], r.bbox[2]]], { padding: [10, 10] });
   else map.setView([0, 0], 2);
-  let outline = null, cells = null;
+  let outline = null, cells = null, events = null;
+  const cat = m.catalog && m.catalog.file ? getJSON(m.catalog.file).then((c) => c.testing).catch(() => null) : null;
   const draw = async () => {
     if (!ctx.gridPromise) return;
     const g = await ctx.gridPromise;
     if (cells) cells.remove();
     if (outline) outline.remove();
+    if (events) events.remove();
     cells = new GridLayer({ fill: css("--accent-soft") }).addTo(map);
     cells.setData({ origins: g.origins, dh: g.dh, values: new Float32Array(g.origins.length).fill(1) });
     if (g.outline) outline = L.geoJSON(g.outline, { style: outlineStyle() }).addTo(map);
+    const c = cat && (await cat);
+    if (!c || !map) return;
+    const canvas = L.canvas({ padding: 0.3 }), m0 = r.mag_min ?? Math.min(...c.mag);
+    events = L.layerGroup();
+    for (let i = 0; i < c.n; i++) {
+      L.circleMarker([c.lat[i], c.lon[i]], { renderer: canvas, interactive: false, radius: 3 + Math.max(0, c.mag[i] - m0) * 2.2, color: css("--surface"), weight: 1, fillColor: css("--ink"), fillOpacity: 0.85 }).addTo(events);
+    }
+    events.addTo(map);
   };
   await draw();
 
