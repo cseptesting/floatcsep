@@ -6,6 +6,7 @@ import os
 import platform
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Callable, List, Union
 import re
 import docker
+import pandas
+import requests
 import yaml
 from docker.errors import ImageNotFound, APIError
 
@@ -79,10 +82,38 @@ def tree_usage(pid: int):
     return mem, cpu
 
 
-def stream(process, name: str, command: str, log_file=None, env: str = None) -> dict:
+def parse_timeout(timeout) -> Union[float, None]:
+    """Seconds of a timeout, given as seconds or as a string (e.g. ``2h``, ``30min``)."""
+    if timeout is None:
+        return None
+    if isinstance(timeout, str):
+        return pandas.Timedelta(timeout).total_seconds()
+    return float(timeout)
+
+
+def kill_tree(pid: int) -> None:
+    """Kills a process and all its children."""
+    if psutil is None:
+        os.kill(pid, signal.SIGKILL)
+        return
+    try:
+        root = psutil.Process(pid)
+        procs = root.children(recursive=True) + [root]
+    except psutil.Error:
+        return
+    for p in procs:
+        try:
+            p.kill()
+        except psutil.Error:
+            pass
+
+
+def stream(
+    process, name: str, command: str, log_file=None, env: str = None, timeout=None
+) -> dict:
     """
     Streams the output of a model process to the debug log and to ``log_file``, and raises
-    with the last lines of output if it fails.
+    with the last lines of output if it fails, or if it runs longer than ``timeout``.
 
     Returns:
         The run record: environment, exit code, duration and log file.
@@ -91,6 +122,11 @@ def stream(process, name: str, command: str, log_file=None, env: str = None) -> 
     tail = deque(maxlen=20)
     sampler = Sampler(lambda: tree_usage(process.pid))
     sampler.start()
+    timeout = parse_timeout(timeout)
+    timer = threading.Timer(timeout, kill_tree, (process.pid,)) if timeout else None
+    if timer:
+        timer.daemon = True
+        timer.start()
     out = open(log_file, "w") if log_file else None
     try:
         for line in process.stdout:
@@ -104,6 +140,13 @@ def stream(process, name: str, command: str, log_file=None, env: str = None) -> 
     rc = process.wait()
     dt = time.perf_counter() - t0
     usage = sampler.stop(dt)
+    if timer:
+        timer.cancel()
+        if timer.finished.is_set() and dt >= timeout:
+            raise TimeoutError(
+                f"[{name}] Command killed after the {timeout:g} s timeout: {command}\n"
+                + "\n".join(tail)
+            )
     if rc != 0:
         raise RuntimeError(
             f"[{name}] Command failed with exit code {rc}: {command}\n" + "\n".join(tail)
@@ -502,13 +545,14 @@ class CondaManager(EnvironmentManager):
                 f"[{self.base_name}] pip install failed with exit code {rc}: {cmd}"
             )
 
-    def run_command(self, command, log_file=None, **kwargs) -> dict:
+    def run_command(self, command, log_file=None, timeout=None, **kwargs) -> dict:
         """
         Runs a specified command within the conda environment.
 
         Args:
             command (str): The command to be executed in the conda environment.
             log_file (str): File where the command output is written.
+            timeout (float, str): Seconds (or e.g. ``2h``) after which the run is killed.
 
         Returns:
             The run record (see :func:`stream`).
@@ -523,7 +567,9 @@ class CondaManager(EnvironmentManager):
             stderr=subprocess.STDOUT,
             universal_newlines=True,
         )
-        return stream(process, self.base_name, command, log_file, env=self.env_name)
+        return stream(
+            process, self.base_name, command, log_file, env=self.env_name, timeout=timeout
+        )
 
 
 class VenvManager(EnvironmentManager):
@@ -595,13 +641,14 @@ class VenvManager(EnvironmentManager):
         cmd = f"{pip_executable} install -e {os.path.abspath(self.model_directory)}"
         self.run_command(cmd)
 
-    def run_command(self, command, log_file=None, **kwargs) -> dict:
+    def run_command(self, command, log_file=None, timeout=None, **kwargs) -> dict:
         """
         Executes a specified command in the virtual environment and logs the output.
 
         Args:
             command (str): The command to be executed in the virtual environment.
             log_file (str): File where the command output is written.
+            timeout (float, str): Seconds (or e.g. ``2h``) after which the run is killed.
 
         Returns:
             The run record (see :func:`stream`).
@@ -634,7 +681,9 @@ class VenvManager(EnvironmentManager):
             universal_newlines=True,
             bufsize=1,
         )
-        return stream(process, self.base_name, command, log_file, env=self.env_name)
+        return stream(
+            process, self.base_name, command, log_file, env=self.env_name, timeout=timeout
+        )
 
 
 class DockerManager(EnvironmentManager):
@@ -738,11 +787,13 @@ class DockerManager(EnvironmentManager):
         mem_limit=None,
         cpus=None,
         log_file=None,
+        timeout=None,
     ) -> dict:
         """
         Runs the model’s Docker container with input/ and forecasts/ mounted, executing
         ``command`` (``{func} {args_path}``) in place of the image entrypoint, if given.
-        The container output is written to ``log_file`` and a non-zero exit code raises.
+        The container output is written to ``log_file`` and a non-zero exit code raises. A
+        container running longer than ``timeout`` (seconds, or e.g. ``2h``) is killed.
 
         Returns:
             The run record: environment, image and digest, exit code, duration and log file.
@@ -798,7 +849,14 @@ class DockerManager(EnvironmentManager):
 
         sampler = Sampler(usage, every=2.0)
         sampler.start()
-        exit_code = container.wait().get("StatusCode", 1)
+        timeout = parse_timeout(timeout)
+        try:
+            exit_code = container.wait(timeout=timeout).get("StatusCode", 1)
+        except (requests.exceptions.ReadTimeout, requests.exceptions.ConnectionError):
+            if timeout is None:
+                raise
+            container.kill()
+            exit_code = None
         dt = time.perf_counter() - t0
         stats = sampler.stop(dt)
         logs = container.logs(stdout=True, stderr=True).decode(errors="ignore")
@@ -806,8 +864,13 @@ class DockerManager(EnvironmentManager):
         if log_file:
             Path(log_file).parent.mkdir(parents=True, exist_ok=True)
             Path(log_file).write_text(logs)
+        tail = "\n".join(logs.splitlines()[-20:])
+        if exit_code is None:
+            raise TimeoutError(
+                f"[{self.base_name}] Container {cid[:12]} for task {run_label} killed after the"
+                f" {timeout:g} s timeout:\n{tail}"
+            )
         if exit_code != 0:
-            tail = "\n".join(logs.splitlines()[-20:])
             raise RuntimeError(
                 f"[{self.base_name}] Container {cid[:12]} for task {run_label} exited with"
                 f" code {exit_code}:\n{tail}"

@@ -176,7 +176,7 @@ Here you can find a comprehensive list of parameters used to configure models
      - Forces the build of the model's environment (e.g., creation, dependencies installation  and source-code build)
    * - **resources** (optional)
      - TD
-     - CPUs and memory of a model run, e.g. ``{cpus: 2, memory: 8g}``. Without it, they are estimated from earlier runs (see :ref:`experiment_config`). For Docker models they are also set as container limits.
+     - CPUs, memory and timeout of a model run, e.g. ``{cpus: 2, memory: 8g, timeout: 2h}``. Without cpus and memory, they are estimated from earlier runs (see :ref:`experiment_config`). For Docker models they are also set as container limits. A run longer than ``timeout`` (seconds, or e.g. ``30min``, ``2h``) is killed and fails.
    * - **reader** (optional)
      - All
      - A function ``module:function`` that reads the model's forecast files, in place of the parser of the file format. For gridded forecasts it returns ``(rates, region, magnitudes)``; for catalog-based forecasts, a ``CatalogForecast``.

@@ -392,7 +392,7 @@ class TestTimeDependentModel(TestModel):
         self.model.registry.forecast_exists.return_value = False
         fc, env = self.outputs(self.mock_environment_instance)
         fc.write_text("old")
-        self.model.resources = {"cpus": 2, "memory": "4g"}
+        self.model.resources = {"cpus": 2, "memory": "4g", "timeout": "2h"}
         record = self.model.create_forecast(tstring, force=True)
         self.assertEqual(record["exit_code"], 0)
         self.assertIn("n_input", record)
@@ -406,6 +406,7 @@ class TestTimeDependentModel(TestModel):
             mem_limit="4g",
             cpus=2,
             log_file=Path(fc.parent, "logs", "fc.log"),
+            timeout="2h",
         )
         self.assertNotIn("force", prep_args_mock.call_args.kwargs)
 
@@ -465,6 +466,7 @@ class TestTimeDependentModel(TestModel):
             mem_limit=None,
             cpus=None,
             log_file=Path(fc.parent, "logs", "fc.log"),
+            timeout=None,
         )
 
     @patch("pathlib.Path.exists", return_value=True)

@@ -534,6 +534,7 @@ class TimeDependentModel(Model):
             mem_limit=res.get("memory"),
             cpus=res.get("cpus"),
             log_file=log_file,
+            timeout=res.get("timeout"),
         )
         if not fc_path.is_file() or fc_path.stat().st_size == 0:
             raise FileNotFoundError(

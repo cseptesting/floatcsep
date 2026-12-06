@@ -559,8 +559,8 @@ class Experiment:
         model = self.get_model(task.model) if task.kind == "forecast" else None
         if model is None or not getattr(model, "func", None):
             return 1.0, 0
-        res = getattr(model, "resources", None)
-        if res:
+        res = getattr(model, "resources", None) or {}
+        if "cpus" in res or "memory" in res:
             return float(res.get("cpus", 1)), parse_bytes(res.get("memory"))
         ledger = self.__dict__.get("ledger")
         hist = [h for h in (ledger.history(model.name) if ledger else []) if h.get("peak_memory")]
