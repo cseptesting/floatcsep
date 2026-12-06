@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import venv
@@ -683,12 +684,21 @@ class TestDockerManagerWithSDK(unittest.TestCase):
         self.manager.run_command()
         self.assertNotIn("entrypoint", self.mock_client.containers.run.call_args.kwargs)
 
+    def test_run_command_timeout(self):
+        import requests
+
+        fake_container = MagicMock()
+        fake_container.logs.return_value = b"still running"
+        fake_container.wait.side_effect = requests.exceptions.ReadTimeout()
+        self.mock_client.containers.run.return_value = fake_container
+        with self.assertRaisesRegex(TimeoutError, "timeout"):
+            self.manager.run_command(timeout="1min")
+        fake_container.wait.assert_called_once_with(timeout=60.0)
+        fake_container.kill.assert_called_once()
+        fake_container.remove.assert_called_once()
+
     def test_install_dependencies_noop(self):
         self.manager.install_dependencies()
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestEnvNameSourceHash(unittest.TestCase):
@@ -855,6 +865,19 @@ class TestStream(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "exit code 2: run\na\nb"):
             stream(self.proc(2), "m", "run")
 
+    def test_timeout_kills_process(self):
+        from floatcsep.infrastructure.environments import stream
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; print('start', flush=True); time.sleep(30)"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            universal_newlines=True,
+        )
+        with self.assertRaisesRegex(TimeoutError, "0.5 s timeout: run\nstart"):
+            stream(proc, "m", "run", timeout=0.5)
+        self.assertIsNotNone(proc.poll())
+
 
 class TestDockerLazyClient(unittest.TestCase):
 
@@ -865,3 +888,26 @@ class TestDockerLazyClient(unittest.TestCase):
         m = DockerManager("model", "/tmp/nowhere")
         mock_from_env.assert_not_called()
         self.assertIs(m.client, mock_from_env.return_value)
+
+
+class TestCheckEnvironmentType(unittest.TestCase):
+
+    def test_venv_without_activation(self):
+        with tempfile.TemporaryDirectory() as prefix, patch.dict(os.environ, clear=True), \
+                patch("sys.prefix", prefix), patch("sys.base_prefix", "/usr"):
+            self.assertEqual(EnvironmentFactory.check_environment_type(), "venv")
+
+    def test_conda(self):
+        with tempfile.TemporaryDirectory() as prefix, patch.dict(os.environ, clear=True), \
+                patch("sys.prefix", prefix), patch("sys.base_prefix", prefix):
+            os.makedirs(os.path.join(prefix, "conda-meta"))
+            self.assertEqual(EnvironmentFactory.check_environment_type(), "conda")
+
+    def test_system_python(self):
+        with tempfile.TemporaryDirectory() as prefix, patch.dict(os.environ, clear=True), \
+                patch("sys.prefix", prefix), patch("sys.base_prefix", prefix):
+            self.assertIsNone(EnvironmentFactory.check_environment_type())
+
+
+if __name__ == "__main__":
+    unittest.main()

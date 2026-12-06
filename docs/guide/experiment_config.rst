@@ -94,11 +94,11 @@ Time-windows can be defined from different combination of the following paramete
    * - **intervals**
      - An integer amount of testing intervals (time windows). If **horizon** is given, each time-window has a length equal to **horizon**. Else, the range between **start_date** and **end_date** is equally divided into the amount of **intervals**.
    * - **horizon**
-     - Indicates the time windows `length`. It is written as a number, followed by a hyphen (`-`) and a time unit (``days``, ``weeks``, ``months``, ``years``). e.g.: ``1-days``, ``2.5-years``.
+     - Indicates the time windows `length`. It is written as a number, followed by a hyphen (`-`) and a time unit (``days``, ``weeks``, ``months``, ``years``). e.g.: ``1-days``, ``2.5-years``. A number without unit is taken as years in ``ti`` experiments and days in ``td`` ones. Months and years are calendar lengths counted from ``start_date`` (e.g. monthly windows starting on the 15th).
    * - **growth**
      - How to discretize the time-windows between ``start_date`` and ``end_date``. Options are: **incremental** (The end of a time window matches the beginning of the next) or **cumulative** (All time-windows have a start at the experiment ``start_date``).
    * - **offset**
-     - Offset between consecutive time-windows. If none given or ``offset=horizon``, time-windows are non-overlapping. It is written as a number, followed by a hyphen (`-`) and a time unit (``days``, ``weeks``, ``months``, ``years``). e.g.: ``1-days``, ``2.5-years``.
+     - Time between the start of consecutive time-windows, i.e. how often a forecast is issued. If none given or ``offset=horizon``, time-windows are non-overlapping. With ``horizon: 7-days`` and ``offset: 1-days``, a 7-day forecast is issued every day. It is written like **horizon**.
    * - **exp_class**
      - Experiment temporal class. Options are:
        **ti** (default): Time-Independent; **td**: Time-Dependent.
@@ -119,6 +119,9 @@ Time-windows can be defined from different combination of the following paramete
     - (``start_date``, ``intervals``, ``horizon``)
     - (``start_date``,  ``end_date``, ``horizon``, ``offset``)
     - (``start_date``,  ``intervals``, ``horizon``, ``offset``)
+
+    Time-windows end at or before ``end_date``: a last window that would end after it is not
+    created, and a warning is logged.
 
 
 Some example of parameter combinations:
@@ -150,7 +153,7 @@ Some example of parameter combinations:
 | .. code-block:: yaml                           | Two overlapping ``7-days`` time-windows                  |
 |                                                |                                                          |
 |    time_config:                                | - ``2010-01-01T00:00:00`` - ``2010-01-08T00:00:00``      |
-|        start_date: 2010-01-01T00:00:00         | - ``2010-01-02T00:00:00`` - ``2020-01-09T00:00:00``      |
+|        start_date: 2010-01-01T00:00:00         | - ``2010-01-02T00:00:00`` - ``2010-01-09T00:00:00``      |
 |        intervals: 2                            |                                                          |
 |        horizon: 7-days                         |                                                          |
 |        offset: 1-day                           |                                                          |
@@ -162,7 +165,7 @@ Alternatively, time windows can be defined explicitly as a **list** of time-wind
 .. code-block:: yaml
 
     time_config:
-      timewindows:
+      time_windows:
         - - 2010-01-01T00:00:00
           - 2011-01-01T00:00:00
         - - 2011-01-01T00:00:00
@@ -357,7 +360,9 @@ Run Configuration
    * - **run_mode**
      - ``sequential`` (default) or ``parallel``. The former is appropriate for staging and testing the experiment, whereas ``parallel`` is optimal for heavy computations.
    * - **executor**
-     - In parallel mode, ``threads`` (default) or ``processes``. Processes run CPU-heavy evaluations truly in parallel; each process loads the experiment once.
+     - In parallel mode, ``threads`` (default) or ``processes``. Threads share one Python interpreter, so evaluations computed in Python (e.g. catalog-based tests) use about one CPU core in total. ``processes`` runs them truly in parallel (about 16x faster for the catalog tests of the Italy experiment), at the cost of more memory, since each process loads the experiment once. Use ``processes`` for experiments with many catalog-based evaluations.
+   * - **stage_dir**
+     - In parallel mode, where the input of each time-dependent model run (its arguments file and input catalog) is written. A folder, relative to the experiment directory (default ``results``), stores it as ``{stage_dir}/{time_window}/input/{model}/``, kept after the run. ``tmp`` writes it to the system temporary folder instead, as ``{tmp}/floatcsep/{run_id}/{time_window}/input/{model}/``, where ``run_id`` is the experiment name and a hash of its ``run_dir``, so experiments on the same machine do not overwrite each other. In sequential mode it is ignored and the input is written in the model's ``input`` folder.
    * - **seed**
      - Experiment seed. Each evaluation whose function takes a ``seed``, and each model with ``seed`` in its ``func_kwargs``, gets its own seed derived from this one and its task, so results are the same whatever the run mode or the order of the tasks.
    * - **force_rerun**

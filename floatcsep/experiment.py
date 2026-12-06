@@ -4,6 +4,7 @@ import functools
 import hashlib
 import logging
 import os
+import re
 import shutil
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
 from concurrent.futures import ProcessPoolExecutor
@@ -174,7 +175,8 @@ class Experiment:
         self.registry = ExperimentRegistry.factory(workdir=workdir, run_dir=run_dir)
         self.results_repo = ResultsRepository(self.registry)
         self.catalog_repo = CatalogRepository(self.registry)
-        self.run_id = "run"
+        run_hash = hashlib.sha1(self.registry.run_dir.as_posix().encode()).hexdigest()[:8]
+        self.run_id = f"{re.sub(r'[^A-Za-z0-9._-]', '_', self.name)}_{run_hash}"
 
         self.config_file = kwargs.get("config_file", None)
         self.original_config = kwargs.get("original_config", None)
@@ -559,8 +561,8 @@ class Experiment:
         model = self.get_model(task.model) if task.kind == "forecast" else None
         if model is None or not getattr(model, "func", None):
             return 1.0, 0
-        res = getattr(model, "resources", None)
-        if res:
+        res = getattr(model, "resources", None) or {}
+        if "cpus" in res or "memory" in res:
             return float(res.get("cpus", 1)), parse_bytes(res.get("memory"))
         ledger = self.__dict__.get("ledger")
         hist = [h for h in (ledger.history(model.name) if ledger else []) if h.get("peak_memory")]
@@ -910,7 +912,8 @@ def execute(exp: "Experiment", task: Task):
     if task.kind == "test_catalog":
         return exp.catalog_repo.set_test_cats(task.window)
     if task.kind == "input_catalog":
-        return exp.catalog_repo.set_input_cats(task.window, exp.models)
+        tdm = [m for m in exp.models if isinstance(m, TimeDependentModel)]
+        return exp.catalog_repo.set_input_cats(task.window, tdm)
     if task.kind == "forecast":
         return exp.get_model(task.model).create_forecast(task.window, **task.kwargs)
     if task.kind == "evaluation":

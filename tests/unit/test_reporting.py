@@ -131,5 +131,17 @@ class TestReportingHelpers(unittest.TestCase):
         self.assertAlmostEqual(frac, (1.0 / 3.0) * 0.85)
 
 
+class TestMarkdownToPdf(unittest.TestCase):
+
+    def test_no_weasyprint(self):
+        import sys
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"weasyprint": None}):
+            with self.assertLogs("floatLogger", level="WARNING"):
+                out = reporting.markdown_to_pdf("# Report", Path(tmp, "report.pdf"))
+        self.assertIsNone(out)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -392,7 +392,7 @@ class TestTimeDependentModel(TestModel):
         self.model.registry.forecast_exists.return_value = False
         fc, env = self.outputs(self.mock_environment_instance)
         fc.write_text("old")
-        self.model.resources = {"cpus": 2, "memory": "4g"}
+        self.model.resources = {"cpus": 2, "memory": "4g", "timeout": "2h"}
         record = self.model.create_forecast(tstring, force=True)
         self.assertEqual(record["exit_code"], 0)
         self.assertIn("n_input", record)
@@ -406,6 +406,7 @@ class TestTimeDependentModel(TestModel):
             mem_limit="4g",
             cpus=2,
             log_file=Path(fc.parent, "logs", "fc.log"),
+            timeout="2h",
         )
         self.assertNotIn("force", prep_args_mock.call_args.kwargs)
 
@@ -465,6 +466,7 @@ class TestTimeDependentModel(TestModel):
             mem_limit=None,
             cpus=None,
             log_file=Path(fc.parent, "logs", "fc.log"),
+            timeout=None,
         )
 
     @patch("pathlib.Path.exists", return_value=True)
@@ -583,3 +585,24 @@ class TestTimeDependentModel(TestModel):
         assert dumped_dict["end_date"] == "2020-01-02T00:00:00"
         assert dumped_dict["nested"] == {"a": 1, "b": 2, "c": 3}
         assert kwargs.get("indent") == 2
+
+
+class TestModelFactory(TestCase):
+
+    def test_class_from_path(self):
+        from floatcsep.model import Model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "td", "forecasts"))
+            Path(tmp, "ti.csv").touch()
+            cases = [
+                ({"model_path": "ti.csv"}, TimeIndependentModel),
+                ({"model_path": "td"}, TimeDependentModel),
+                ({"model_path": "td", "func": "run"}, TimeDependentModel),
+                ({"model_path": "missing.csv"}, TimeIndependentModel),
+            ]
+            for cfg, cls in cases:
+                cfg = {"m": {**cfg, "workdir": tmp}}
+                with patch.object(cls, "from_dict", return_value="ok") as m:
+                    self.assertEqual(Model.factory(cfg), "ok")
+                    m.assert_called_once()

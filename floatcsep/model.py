@@ -169,6 +169,9 @@ class Model(ABC):
         elif "func" in [*model_cfg.values()][0]:
             return TimeDependentModel.from_dict(model_cfg)
 
+        elif os.path.isdir(os.path.join(workdir, model_path)):
+            return TimeDependentModel.from_dict(model_cfg)
+
         else:
             return TimeIndependentModel.from_dict(model_cfg)
 
@@ -451,7 +454,7 @@ class TimeDependentModel(Model):
         reuse = self.__dict__.get("reuse_forecast") and isinstance(tstring, str)
         if reuse and self.__dict__.get("_last", (None,))[0] == tstring:
             fc = self._last[1]
-            fc._event_counts = []  # pyCSEP <= 0.8.1 adds the counts of every pass
+            fc._event_counts = []  # counts of the last pass may come from other filters
             return fc
         if isinstance(self.repository, GriddedForecastRepository):
             fc = self.repository.load_forecast(
@@ -534,6 +537,7 @@ class TimeDependentModel(Model):
             mem_limit=res.get("memory"),
             cpus=res.get("cpus"),
             log_file=log_file,
+            timeout=res.get("timeout"),
         )
         if not fc_path.is_file() or fc_path.stat().st_size == 0:
             raise FileNotFoundError(

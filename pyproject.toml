@@ -34,7 +34,7 @@ dependencies = [
     "pandas",
     "psutil",
     "packaging",
-    "pycsep",
+    "pycsep>=0.8.2,<0.9",
     "pyyaml",
     "requests",
     "scipy",
