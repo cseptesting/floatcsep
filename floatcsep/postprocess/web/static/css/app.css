@@ -315,8 +315,7 @@ details.section > .body { padding: 0 14px 12px; }
   max-width: 1440px; margin: 0 auto; padding: 16px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 18px; font-size: 12px;
 }
 .footer-inner .logos { margin-left: auto; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
-.footer-inner .logos img { height: 18px; width: auto; opacity: 0.85; }
-.footer-inner .logos img.tall { height: 24px; }
+.footer-inner .logos img { height: 24px; width: auto; opacity: 0.85; }
 .footer-inner a { color: #cbd5e1; }
 
 @media (max-width: 720px) {

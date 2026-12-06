@@ -68,6 +68,10 @@ async function main() {
     const c = document.querySelector(`[data-count="${k}"]`);
     if (c) c.textContent = String(v);
   }
+  for (const l of (m.branding && m.branding.logos) || []) {
+    const img = el("img", { src: l.src, alt: l.alt || "" });
+    document.getElementById("footer-logos").append(l.url ? el("a", { href: l.url, target: "_blank", rel: "noopener" }, img) : img);
+  }
   if (m.grid && m.grid.file) ctx.gridPromise = getJSON(m.grid.file);
   window.addEventListener("hashchange", route);
   route();

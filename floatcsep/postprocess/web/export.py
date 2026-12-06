@@ -19,7 +19,6 @@ from .meta import citation, fair_scores, read_record
 log = logging.getLogger("floatLogger")
 
 STATIC = Path(__file__).resolve().parent / "static"
-ARTIFACTS = Path(__file__).resolve().parents[1] / "artifacts"
 SPAN = 10.0
 
 
@@ -362,11 +361,26 @@ def export_static(out: Path) -> None:
             dest = out / src.relative_to(STATIC)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
-    logos = out / "logos"
-    logos.mkdir(exist_ok=True)
-    if ARTIFACTS.exists():
-        for src in ARTIFACTS.glob("*.png"):
-            shutil.copy2(src, logos / src.name)
+
+
+def export_logos(reg: Any, logos: List[Any], out: Path) -> List[Dict[str, Any]]:
+    """
+    Copies the footer logos named under ``postprocess: dashboard: logos``.
+
+    Each entry is a path relative to the configuration file, or a dict with ``path`` and
+    optional ``alt`` and ``url``.
+    """
+    result = []
+    for item in logos or []:
+        item = item if isinstance(item, dict) else {"path": item}
+        src = Path(reg.abs(item["path"]))
+        if not src.exists():
+            log.warning(f"Logo {src} not found")
+            continue
+        (out / "logos").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, out / "logos" / src.name)
+        result.append({"src": f"logos/{src.name}", "alt": item.get("alt", src.stem), "url": item.get("url")})
+    return result
 
 
 def export_experiment(
@@ -411,6 +425,7 @@ def export_experiment(
     manifest["results"] = export_results(experiment, manifest, out) if results else None
     manifest["figures"] = export_figures(experiment, manifest, out) if figures else None
     export_static(out)
+    manifest["branding"] = {"logos": export_logos(reg, opts.get("logos"), out)}
     _dump(manifest, out / "manifest.json")
     log.info("Dashboard exported")
     return out

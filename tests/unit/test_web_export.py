@@ -61,3 +61,18 @@ def test_citation_and_fair_files(tmp_path):
     c = tmp_path / "cite.json"
     c.write_text(json.dumps({"apa": "A (2026). Test.", "bibtex": "@misc{x}", "ris": "TY  - DATA"}))
     assert citation(exp, read_record(c, doi))["apa"] == "A (2026). Test."
+
+
+def test_export_logos(tmp_path):
+    from floatcsep.postprocess.web.export import export_logos
+
+    class Reg:
+        def abs(self, p):
+            return tmp_path / p
+
+    (tmp_path / "gfz.png").write_bytes(b"png")
+    out = tmp_path / "site"
+    logos = export_logos(Reg(), ["gfz.png", {"path": "missing.png"}, {"path": "gfz.png", "alt": "GFZ", "url": "https://gfz.de"}], out)
+    assert [l["src"] for l in logos] == ["logos/gfz.png", "logos/gfz.png"]
+    assert logos[1]["alt"] == "GFZ" and (out / "logos" / "gfz.png").exists()
+    assert export_logos(Reg(), None, out) == []
