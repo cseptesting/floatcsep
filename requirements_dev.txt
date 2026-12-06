@@ -9,7 +9,7 @@ matplotlib
 markdown-pdf
 packaging
 pandas
-pycsep
+pycsep>=0.8.2,<0.9
 pytest
 pytest-cov
 pyyaml

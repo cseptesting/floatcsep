@@ -5,7 +5,7 @@ channels:
 dependencies:
   - python >=3.11,<3.14
   - numpy
-  - pycsep
+  - pycsep>=0.8.2,<0.9
   - dateparser
   - docker-py
   - gitpython

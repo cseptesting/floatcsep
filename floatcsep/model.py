@@ -451,7 +451,7 @@ class TimeDependentModel(Model):
         reuse = self.__dict__.get("reuse_forecast") and isinstance(tstring, str)
         if reuse and self.__dict__.get("_last", (None,))[0] == tstring:
             fc = self._last[1]
-            fc._event_counts = []  # pyCSEP <= 0.8.1 adds the counts of every pass
+            fc._event_counts = []  # counts of the last pass may come from other filters
             return fc
         if isinstance(self.repository, GriddedForecastRepository):
             fc = self.repository.load_forecast(

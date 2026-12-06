@@ -8,7 +8,7 @@ matplotlib
 packaging
 pandas
 psutil
-pycsep
+pycsep>=0.8.2,<0.9
 pyyaml
 requests
 scipy
