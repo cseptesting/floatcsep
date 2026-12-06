@@ -170,6 +170,7 @@ def build_manifest(experiment: Any) -> Dict[str, Any]:
                 "forecast_unit": getattr(m, "forecast_unit", None),
                 "forecast_class": m.repository.__class__.__name__,
                 "forecasts": {},
+                "totals": {},
             }
         )
 

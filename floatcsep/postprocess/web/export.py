@@ -258,6 +258,8 @@ def export_forecasts(experiment: Any, manifest: Dict[str, Any], out: Path) -> No
             rel = f"forecasts/{mrec['id']}_{win['id']}.json"
             _dump(rec, out / rel)
             mrec["forecasts"][win["id"]] = rel
+            mrec["totals"][win["id"]] = rec["totals"]
+            mrec.setdefault("mags", rec["mags"])
             log.info(f"\tForecast {model.name} / {win['label']}")
 
 

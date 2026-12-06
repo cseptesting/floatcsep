@@ -227,13 +227,13 @@ export async function render(root, ctx) {
     events.addTo(map);
   }
 
-  async function drawComparison() {
+  function drawComparison() {
     const c = chrome();
     const series = [];
     for (const [i, mod] of m.models.entries()) {
-      const f = await loadForecast(m, mod.id, state.win).catch(() => null);
-      if (!f) continue;
-      series.push({ name: mod.name, type: "line", data: f.mags.map((mg, k) => [mg, f.totals[k] > 0 ? f.totals[k] : null]), symbol: "circle", symbolSize: 5, lineStyle: { width: 2, color: seriesColor(i) }, itemStyle: { color: seriesColor(i) }, emphasis: { focus: "series" } });
+      const t = mod.totals && mod.totals[state.win];
+      if (!t) continue;
+      series.push({ name: mod.name, type: "line", data: mod.mags.map((mg, k) => [mg, t[k] > 0 ? t[k] : null]), symbol: "circle", symbolSize: 5, lineStyle: { width: 2, color: seriesColor(i) }, itemStyle: { color: seriesColor(i) }, emphasis: { focus: "series" } });
     }
     chart.setOption({
       ...c,
