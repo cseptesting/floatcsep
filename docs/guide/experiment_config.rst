@@ -360,7 +360,7 @@ Run Configuration
    * - **run_mode**
      - ``sequential`` (default) or ``parallel``. The former is appropriate for staging and testing the experiment, whereas ``parallel`` is optimal for heavy computations.
    * - **executor**
-     - In parallel mode, ``threads`` (default) or ``processes``. Processes run CPU-heavy evaluations truly in parallel; each process loads the experiment once.
+     - In parallel mode, ``threads`` (default) or ``processes``. Threads share one Python interpreter, so evaluations computed in Python (e.g. catalog-based tests) use about one CPU core in total. ``processes`` runs them truly in parallel (about 16x faster for the catalog tests of the Italy experiment), at the cost of more memory, since each process loads the experiment once. Use ``processes`` for experiments with many catalog-based evaluations.
    * - **stage_dir**
      - In parallel mode, where the input of each time-dependent model run (its arguments file and input catalog) is written. A folder, relative to the experiment directory (default ``results``), stores it as ``{stage_dir}/{time_window}/input/{model}/``, kept after the run. ``tmp`` writes it to the system temporary folder instead, as ``{tmp}/floatcsep/{run_id}/{time_window}/input/{model}/``, where ``run_id`` is the experiment name and a hash of its ``run_dir``, so experiments on the same machine do not overwrite each other. In sequential mode it is ignored and the input is written in the model's ``input`` folder.
    * - **seed**
