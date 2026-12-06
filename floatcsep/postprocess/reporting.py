@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Optional, Union
 import numpy
 from PIL import Image
 from markdown_it import MarkdownIt
-from weasyprint import HTML
 
 from floatcsep.experiment import ExperimentComparison
 from floatcsep.postprocess import plot_handler
@@ -617,15 +616,24 @@ def markdown_to_pdf(
     markdown_source: Union[str, Path],
     pdf_path: Union[str, Path],
     base_url: Optional[Union[str, Path]] = None,
-) -> Path:
+) -> Optional[Path]:
     """
-    Render Markdown (string or file) to PDF.
+    Render Markdown (string or file) to PDF. weasyprint is imported here, so floatCSEP runs
+    on hosts without its system libraries (pango); then only the PDF is skipped.
 
     Args:
         markdown_source: Markdown string or path to a .md file.
         pdf_path: Output PDF path.
         base_url: Base directory for resolving relative image paths, CSS, etc.
+
+    Returns:
+        The PDF path, or None if weasyprint could not be loaded.
     """
+    try:
+        from weasyprint import HTML
+    except (ImportError, OSError) as e:
+        log.warning(f"PDF report not written, weasyprint could not be loaded: {e}")
+        return None
     pdf_path = Path(pdf_path)
 
     if isinstance(markdown_source, Path):
