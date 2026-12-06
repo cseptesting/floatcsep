@@ -910,7 +910,8 @@ def execute(exp: "Experiment", task: Task):
     if task.kind == "test_catalog":
         return exp.catalog_repo.set_test_cats(task.window)
     if task.kind == "input_catalog":
-        return exp.catalog_repo.set_input_cats(task.window, exp.models)
+        tdm = [m for m in exp.models if isinstance(m, TimeDependentModel)]
+        return exp.catalog_repo.set_input_cats(task.window, tdm)
     if task.kind == "forecast":
         return exp.get_model(task.model).create_forecast(task.window, **task.kwargs)
     if task.kind == "evaluation":

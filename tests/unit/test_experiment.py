@@ -6,9 +6,9 @@ from unittest.mock import patch, MagicMock
 import numpy
 from unittest import TestCase
 from datetime import datetime
-from floatcsep.experiment import Experiment, plan_tasks
+from floatcsep.experiment import Experiment, plan_tasks, execute
 from floatcsep.evaluation import Evaluation
-from floatcsep.model import TimeDependentModel
+from floatcsep.model import TimeDependentModel, TimeIndependentModel
 from csep.core import poisson_evaluations
 
 _dir = os.path.dirname(__file__)
@@ -412,6 +412,14 @@ class TestExperiment(TestCase):
         t.func_kwargs = {"seed": 5}
         g3 = plan_tasks(["w1"], [m], [t], MagicMock(), seed=23)
         self.assertNotEqual(g3.tasks[("evaluation", "a", "w1", "N")].kwargs["seed"], seeds[1])
+
+    def test_execute_input_catalog_only_td_models(self):
+        td = MagicMock(spec=TimeDependentModel)
+        ti = MagicMock(spec=TimeIndependentModel)
+        exp = MagicMock()
+        exp.models = [ti, td]
+        execute(exp, MagicMock(kind="input_catalog", window="w1"))
+        exp.catalog_repo.set_input_cats.assert_called_once_with("w1", [td])
 
     @classmethod
     def tearDownClass(cls) -> None:
