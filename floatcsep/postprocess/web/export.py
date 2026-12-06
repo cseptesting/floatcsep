@@ -325,6 +325,7 @@ def export_results(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict
 
 
 def export_figures(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict[str, Any]:
+    """Copies the pyCSEP test figures, the only figures the pages show."""
     reg = experiment.registry
     figs = reg.figures or {}
     wid = {w["key"]: w["id"] for w in manifest["time_windows"]}
@@ -332,46 +333,26 @@ def export_figures(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict
     tid = {t["name"]: t["id"] for t in manifest["tests"]}
     result: Dict[str, Any] = {"windows": {}}
 
-    def copy(rel: Any, dest: str) -> Optional[str]:
+    def copy(rel: Any, w: str) -> Optional[str]:
         src = reg.abs(reg.run_dir, rel)
         if not src.exists():
             return None
+        dest = f"figures/{w}/{Path(str(rel)).name}"
         (out / dest).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, out / dest)
         return dest
 
-    for key in ("main_catalog_map", "main_catalog_time"):
-        if key in figs:
-            d = copy(figs[key], f"figures/{Path(str(figs[key])).name}")
-            if d:
-                result[key] = d
-
     for wkey, w in wid.items():
         wf = figs.get(wkey) or {}
-        entry: Dict[str, Any] = {"tests": {}, "forecasts": {}}
-        for k in ("catalog_map", "catalog_time"):
-            if k in wf:
-                d = copy(wf[k], f"figures/{w}/{Path(str(wf[k])).name}")
-                if d:
-                    entry[k] = d
+        tests: Dict[str, str] = {}
         for tname, t in tid.items():
-            if tname in wf:
-                d = copy(wf[tname], f"figures/{w}/{Path(str(wf[tname])).name}")
-                if d:
-                    entry["tests"][t] = d
+            if tname in wf and (d := copy(wf[tname], w)):
+                tests[t] = d
             for mname, m in mid.items():
                 k = f"{tname}_{mname}"
-                if k in wf:
-                    d = copy(wf[k], f"figures/{w}/{Path(str(wf[k])).name}")
-                    if d:
-                        entry["tests"][f"{t}:{m}"] = d
-        for mname, m in mid.items():
-            fk = (wf.get("forecasts") or {}).get(mname)
-            if fk:
-                d = copy(fk, f"figures/{w}/{Path(str(fk)).name}")
-                if d:
-                    entry["forecasts"][m] = d
-        result["windows"][w] = entry
+                if k in wf and (d := copy(wf[k], w)):
+                    tests[f"{t}:{m}"] = d
+        result["windows"][w] = {"tests": tests}
     return result
 
 
