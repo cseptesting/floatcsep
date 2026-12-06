@@ -137,7 +137,7 @@ def build_manifest(experiment: Any) -> Dict[str, Any]:
         x0, x1, y0, y1 = region.get_bbox()
         reg = {
             "name": getattr(region, "name", None) or rcfg.get("region"),
-            "dh": float(region.dh),
+            "dh": round(float(region.dh), 8),
             "n_cells": int(len(region.origins())),
             "bbox": [float(x0), float(y0), float(x1), float(y1)],
         }

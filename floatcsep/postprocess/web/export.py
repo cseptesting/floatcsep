@@ -60,7 +60,7 @@ def export_grid(region: Any, out: Path) -> Optional[Dict[str, Any]]:
     if region is None:
         return None
     origins = np.asarray(region.origins(), dtype=float)
-    dh = float(region.dh)
+    dh = round(float(region.dh), 8)
     grid = {"dh": dh, "origins": _round(origins, 5), "outline": _outline(origins, dh)}
     _dump(grid, out / "grid.json")
     return {"file": "grid.json", "n_cells": int(len(origins))}
@@ -255,7 +255,7 @@ def export_forecasts(experiment: Any, manifest: Dict[str, Any], out: Path) -> No
             if ref is not None and origins.shape == ref.shape and np.allclose(origins, ref):
                 rec["grid"] = "region"
             else:
-                rec["grid"] = {"dh": float(fregion.dh), "origins": _round(origins, 5)}
+                rec["grid"] = {"dh": round(float(fregion.dh), 8), "origins": _round(origins, 5)}
             _dump(rec, out / f"{rel}.json")
             mrec["forecasts"][win["id"]] = f"{rel}.json"
             mrec["totals"][win["id"]] = rec["totals"]
