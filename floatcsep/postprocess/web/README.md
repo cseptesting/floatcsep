@@ -50,5 +50,5 @@ Maps are Leaflet (`vendor/leaflet`), charts are Apache ECharts (`vendor/echarts`
 forecast raster is a canvas layer (`js/gridlayer.js`). Colours and spacing are CSS custom
 properties in `css/app.css` (light and dark).
 
-Basemap tiles come from CARTO, Esri and OpenStreetMap, so maps need internet access;
+Basemap tiles come from Esri, so maps need internet access;
 everything else works offline.

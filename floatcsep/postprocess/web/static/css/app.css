@@ -30,6 +30,7 @@
   --focus: #c9970f;
   --shadow: none;
   --radius: 0;
+  --logo-bg: transparent;
   --s1: var(--series-1);
   --series-1: #2b6a98;
   --series-2: #eb6834;
@@ -64,6 +65,7 @@
     --grid: #182238;
     --focus: #3987e5;
     --shadow: none;
+    --logo-bg: #e9edf2;
     --series-1: #3987e5;
     --series-2: #d95926;
     --series-3: #199e70;
@@ -96,6 +98,7 @@
   --grid: #182238;
   --focus: #3987e5;
   --shadow: none;
+  --logo-bg: #e9edf2;
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
@@ -143,7 +146,7 @@ button, select, input { font: inherit; color: inherit; }
 code, .doi, .badge-label, .readout, .stepper, .drange, .cell-tip, table.data td { font-family: "Source Code Pro", ui-monospace, monospace; }
 code { font-size: 12px; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.brand img { height: 26px; width: auto; }
+.brand img { height: 26px; width: auto; background: var(--logo-bg); padding: 2px 6px; border-radius: 4px; }
 .brand .exp-name {
   font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -409,6 +412,8 @@ select, .input, .btn { min-height: 34px; }
 .rail .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .stepper { display: grid; grid-template-columns: 34px 1fr 34px; gap: 4px; }
 .stepper .btn { padding: 0; font-size: 18px; line-height: 1; }
+.stepper select { min-width: 0; text-overflow: ellipsis; }
+@media (max-width: 480px) { .stepper select { font-size: 12px; letter-spacing: -0.02em; } }
 .readout { margin: 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
 .readout b { color: var(--ink); }
 @media (max-width: 1100px) { .rail { position: static; } }

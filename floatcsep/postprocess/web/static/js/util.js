@@ -104,7 +104,7 @@ export function doiBadge(doi, text = false) {
   if (!doi) return null;
   doi = String(doi).replace(/^https?:\/\/(dx\.)?doi\.org\//, "").trim();
   const a = el("a", { class: text ? "doi" : "", href: `https://doi.org/${doi}`, target: "_blank", rel: "noopener", title: `doi:${doi}` });
-  if (text) { a.textContent = doi; return a; }
+  if (text || !/^10\.5281\/zenodo\./i.test(doi)) { a.className = "doi"; a.textContent = doi; return a; }
   const img = el("img", { src: `https://zenodo.org/badge/DOI/${doi}.svg`, alt: `DOI ${doi}`, style: { height: "20px", verticalAlign: "middle" } });
   img.addEventListener("error", () => { a.className = "doi"; a.replaceChildren(doi); });
   a.append(img);
@@ -220,7 +220,6 @@ export function makeMap(node, opts = {}) {
   new Switch().addTo(map);
   setBase(lastBase);
   map.setBase = setBase;
-  map.retheme = () => {};
   return map;
 }
 

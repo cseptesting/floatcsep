@@ -273,7 +273,7 @@ export async function render(root, ctx) {
   if (m.catalog && m.catalog.file) getJSON(m.catalog.file).then((c) => { catalog = c.testing; draw(); });
   await refresh();
 
-  onTheme = () => { map.retheme(); drawOutline(); drawEvents(); drawComparison(); };
+  onTheme = () => { drawOutline(); drawEvents(); drawComparison(); };
   window.addEventListener("fc-theme", onTheme);
 }
 
