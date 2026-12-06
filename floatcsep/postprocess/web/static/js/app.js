@@ -33,6 +33,20 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
   for (const b of themeSeg.children) b.setAttribute("aria-pressed", String(b.dataset.theme === t));
 })();
 
+// embed: report the content height so the host page can size its iframe
+const embedded = document.documentElement.hasAttribute("data-embed") && window.parent !== window;
+let lastHeight = 0;
+function postHeight() {
+  if (!embedded) return;
+  const height = Math.ceil(document.body.getBoundingClientRect().height);
+  if (height !== lastHeight) window.parent.postMessage({ type: "csep-viewer-height", height }, "*");
+  lastHeight = height;
+}
+if (embedded) {
+  new ResizeObserver(postHeight).observe(document.body);
+  window.addEventListener("load", postHeight);
+}
+
 async function route() {
   const hash = location.hash.replace(/^#\/?/, "") || "experiment";
   const [name, query] = hash.split("?");
@@ -50,6 +64,8 @@ async function route() {
     console.error(err);
     root.replaceChildren(el("div", { class: "empty span-12" }, `This page could not be built: ${err.message}`));
   }
+  postHeight();
+  setTimeout(postHeight, 500);
 }
 
 async function main() {
