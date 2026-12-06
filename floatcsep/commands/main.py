@@ -1,4 +1,5 @@
 import argparse
+import json
 import logging
 from collections import Counter
 from pathlib import Path
@@ -191,6 +192,50 @@ def export(config: str, out: str = None, **kwargs) -> None:
     log.info("Finalized")
 
 
+def fair(config: str, out: str = None, **_) -> None:
+    """
+    Assesses the experiment's DOI with F-UJI and stores the FAIR scores for the dashboard.
+
+    The scores are written to the file named in ``postprocess: dashboard: fair`` (by default
+    ``fair.json`` next to the configuration), which ``floatcsep export`` reads. With ``-o``,
+    the scores are also written into that exported dashboard, so it needs no new export. The
+    F-UJI server is set with ``FUJI_URL``, ``FUJI_USER`` and ``FUJI_PASSWORD`` (default: a
+    local ``docker run -p 1071:1071 ghcr.io/pangaea-data-publisher/fuji``).
+
+    Example usage from a terminal:
+    ::
+
+        floatcsep fair <config>
+        floatcsep fair <config> -o <dashboard folder>
+
+    Args:
+        config (str): Path to the experiment configuration file (YAML format).
+        out (str): An exported dashboard folder to update.
+    """
+    from floatcsep.postprocess.web.fair import assess, patch_dashboard
+
+    log.info(f"floatCSEP v{__version__} | FAIR")
+    path = Path(config).resolve()
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    if not cfg.get("doi"):
+        raise ValueError(f"{config} has no `doi`: F-UJI assesses a published DOI")
+    dest = ((cfg.get("postprocess") or {}).get("dashboard") or {}).get("fair") or "fair.json"
+    dest = path.parent / dest
+    log.info(f"Assessing {cfg['doi']} with F-UJI (this can take a few minutes)")
+    record = assess(cfg["doi"])
+    dest.write_text(json.dumps(record, indent=2))
+    pct = record.get("score_percent") or {}
+    log.info(f"FAIR {pct.get('FAIR')}% (F {pct.get('F')}, A {pct.get('A')}, I {pct.get('I')}, R {pct.get('R')}) written to {dest}")
+    if not ((cfg.get("postprocess") or {}).get("dashboard") or {}).get("fair"):
+        log.info("Add `postprocess: dashboard: fair: fair.json` to the configuration so `export` reads it")
+    if out:
+        if patch_dashboard(Path(out), record):
+            log.info(f"Updated the dashboard in {out}")
+        else:
+            log.warning(f"No manifest.json in {out}; export the dashboard first")
+
+
 def serve(config: str, out: str = None, port: int = 8765, no_browser: bool = False, **kwargs) -> None:
     """
     Serves the static dashboard of an experiment, exporting it first if it does not exist.
@@ -327,6 +372,7 @@ def floatcsep() -> None:
             "view",
             "export",
             "serve",
+            "fair",
             "reproduce",
             "status",
         ],
@@ -345,7 +391,7 @@ def floatcsep() -> None:
         action="store_true",
         help="Rerun tasks whose inputs changed since they ran (see `floatcsep status`)",
     )
-    parser.add_argument("-o", "--out", type=str, help="Dashboard output folder (export/serve)")
+    parser.add_argument("-o", "--out", type=str, help="Dashboard folder (export/serve/fair)")
     parser.add_argument("-p", "--port", type=int, help="Port for `serve` (default 8765)")
     parser.add_argument(
         "--no-browser", action="store_true", help="Do not open the browser on `serve`"

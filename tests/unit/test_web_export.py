@@ -76,3 +76,26 @@ def test_export_logos(tmp_path):
     assert [l["src"] for l in logos] == ["logos/gfz.png", "logos/gfz.png"]
     assert logos[1]["alt"] == "GFZ" and (out / "logos" / "gfz.png").exists()
     assert export_logos(Reg(), None, out) == []
+
+
+def test_fair_assess_and_patch(tmp_path, monkeypatch):
+    import io
+    from floatcsep.postprocess.web import fair
+
+    resp = {"software_version": "3.5.1", "summary": {"score_percent": {"F": 85.71, "A": 66.67, "I": 75.0, "R": 70.0, "FAIR": 75.0}}}
+    seen = {}
+
+    def urlopen(req, timeout):
+        seen["body"] = json.loads(req.data)
+        return io.BytesIO(json.dumps(resp).encode())
+
+    monkeypatch.setattr(fair.request, "urlopen", urlopen)
+    rec = fair.assess("10.5281/zenodo.1")
+    assert seen["body"]["object_identifier"] == "https://doi.org/10.5281/zenodo.1"
+    assert rec["score_percent"]["FAIR"] == 75.0 and rec["fuji_version"] == "3.5.1"
+
+    (tmp_path / "manifest.json").write_text(json.dumps({"experiment": {"name": "x"}}))
+    assert fair.patch_dashboard(tmp_path, rec)
+    f = json.loads((tmp_path / "manifest.json").read_text())["experiment"]["fair"]
+    assert f["FAIR"] == 75.0 and f["assessed"] == rec["assessed"]
+    assert not fair.patch_dashboard(tmp_path / "none", rec)

@@ -58,12 +58,14 @@ def citation(exp: Dict[str, Any], hit: Optional[Dict[str, Any]]) -> Dict[str, st
     return {"apa": apa, "bibtex": bibtex, "ris": "\n".join(ris), "source": "experiment fields"}
 
 
-def fair_scores(res: Optional[Dict[str, Any]]) -> Optional[Dict[str, float]]:
-    """F, A, I, R and FAIR percentages from an F-UJI assessment or a plain record."""
+def fair_scores(res: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """F, A, I, R and FAIR percentages (and the assessment date) from an F-UJI record."""
     if not isinstance(res, dict):
         return None
-    pct = (res.get("summary") or {}).get("score_percent", res)
+    pct = res.get("score_percent") or (res.get("summary") or {}).get("score_percent") or res
     if not isinstance(pct, dict):
         return None
-    out = {k: float(pct[k]) for k in ("F", "A", "I", "R", "FAIR") if pct.get(k) is not None}
+    out: Dict[str, Any] = {k: float(pct[k]) for k in ("F", "A", "I", "R", "FAIR") if pct.get(k) is not None}
+    if out and res.get("assessed"):
+        out["assessed"] = res["assessed"]
     return out or None

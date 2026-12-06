@@ -32,7 +32,7 @@ function header(m) {
   const right = el("div", { class: "stack", style: { gap: "8px", alignItems: "flex-end" } });
   if (e.fair) {
     const tone = (v) => (v >= 75 ? css("--good") : v >= 40 ? css("--warn") : css("--bad"));
-    right.append(el("span", { class: "note" }, "FAIR score, F-UJI"),
+    right.append(el("a", { class: "note", href: "https://github.com/pangaea-data-publisher/fuji", target: "_blank", rel: "noopener" }, `FAIR score, F-UJI${e.fair.assessed ? `, ${e.fair.assessed}` : ""}`),
       el("div", { class: "fair" }, ["F", "A", "I", "R", "FAIR"].filter((k) => e.fair[k] !== undefined).map((k) =>
         el("span", { class: "pill", style: { borderColor: tone(e.fair[k]) } }, el("b", { style: { color: tone(e.fair[k]) } }, `${Math.round(e.fair[k])}`), el("span", {}, k)))));
   }
