@@ -4,6 +4,7 @@ import functools
 import hashlib
 import logging
 import os
+import re
 import shutil
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
 from concurrent.futures import ProcessPoolExecutor
@@ -174,7 +175,8 @@ class Experiment:
         self.registry = ExperimentRegistry.factory(workdir=workdir, run_dir=run_dir)
         self.results_repo = ResultsRepository(self.registry)
         self.catalog_repo = CatalogRepository(self.registry)
-        self.run_id = "run"
+        run_hash = hashlib.sha1(self.registry.run_dir.as_posix().encode()).hexdigest()[:8]
+        self.run_id = f"{re.sub(r'[^A-Za-z0-9._-]', '_', self.name)}_{run_hash}"
 
         self.config_file = kwargs.get("config_file", None)
         self.original_config = kwargs.get("original_config", None)

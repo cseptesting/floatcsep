@@ -413,6 +413,14 @@ class TestExperiment(TestCase):
         g3 = plan_tasks(["w1"], [m], [t], MagicMock(), seed=23)
         self.assertNotEqual(g3.tasks[("evaluation", "a", "w1", "N")].kwargs["seed"], seeds[1])
 
+    def test_run_id(self):
+        cfg = dict(time_config=_time_config, region_config=_region_config, catalog=_cat)
+        a = Experiment(name="exp a", run_dir="results_a", **cfg)
+        b = Experiment(name="exp a", run_dir="results_b", **cfg)
+        self.assertTrue(a.run_id.startswith("exp_a_"))
+        self.assertNotEqual(a.run_id, b.run_id)
+        self.assertEqual(a.run_id, Experiment(name="exp a", run_dir="results_a", **cfg).run_id)
+
     def test_execute_input_catalog_only_td_models(self):
         td = MagicMock(spec=TimeDependentModel)
         ti = MagicMock(spec=TimeIndependentModel)
