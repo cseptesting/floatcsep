@@ -98,7 +98,7 @@ function testsList(m) {
         ["Function", code(t.func)],
         ["Arguments", t.func_kwargs && Object.keys(t.func_kwargs).length ? code(t.func_kwargs) : null],
         ["Reference", t.ref_model],
-        ["Plot", t.plot_func && t.plot_func.length ? code(t.plot_func.join(", ")) : null],
+        ["Plot", t.plot_func && t.plot_func.length ? el("div", {}, ...t.plot_func.map(code)) : null],
       ])));
 }
 

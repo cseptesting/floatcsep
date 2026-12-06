@@ -3,7 +3,7 @@ import { css, el } from "./util.js";
 export function chrome() {
   const ink = css("--ink"), ink2 = css("--ink-2"), grid = css("--grid"), line = css("--line-2");
   return {
-    textStyle: { fontFamily: "Noto Sans, Segoe UI, system-ui, sans-serif", color: ink2, fontSize: 12 },
+    textStyle: { fontFamily: "Source Code Pro, ui-monospace, monospace", color: ink2, fontSize: 12 },
     animationDuration: 250,
     useUTC: true,
     grid: { left: 52, right: 18, top: 28, bottom: 36, containLabel: false },

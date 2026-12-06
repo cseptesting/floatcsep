@@ -7,8 +7,10 @@
   <link rel="icon" href="logos/logo.png">
   <script>
     try {
-      var t = localStorage.getItem("fc-theme");
-      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      var q = new URLSearchParams(location.search), h = document.documentElement;
+      if (q.get("embed") === "1") h.setAttribute("data-embed", "");
+      var t = q.get("theme") || localStorage.getItem("fc-theme");
+      if (t === "light" || t === "dark") h.setAttribute("data-theme", t);
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
