@@ -1,6 +1,8 @@
+import logging
+import queue
 import unittest
-from unittest.mock import patch, MagicMock
-from floatcsep.experiment import Experiment
+from unittest.mock import patch, MagicMock, PropertyMock
+from floatcsep.experiment import Experiment, init_worker, _worker
 
 
 class FakeTaskGraph:
@@ -29,6 +31,7 @@ class TestExperimentEngineInterface(unittest.TestCase):
         exp.run_mode = "serial"
         exp.seed = None
         exp.concurrent_tasks = None
+        exp.executor = "threads"
         exp.time_windows = []
         exp.registry = MagicMock()
         exp.models = []
@@ -68,3 +71,50 @@ class TestExperimentEngineInterface(unittest.TestCase):
             exp.run()
         self.assertTrue(exp.task_graph.ran_parallel)
         self.assertEqual(exp.task_graph.max_workers, 7)
+
+    @patch("floatcsep.experiment.log_results_tree")
+    @patch("floatcsep.experiment.log_models_tree")
+    def test_processes_dispatch(self, _lm, _lr):
+        exp = self.make_minimal_experiment()
+        exp.run_mode = "parallel"
+        exp.concurrent_tasks = 2
+        del exp.executor
+        exp.init_kwargs = {"name": "test"}
+        calls = []
+        repo = MagicMock()
+        type(repo).catalog = PropertyMock(side_effect=lambda: calls.append("catalog"))
+        repo.cat_path = "catalog.json"
+        exp.catalog_repo = repo
+        exp.registry.abs.return_value.as_posix.return_value = "/abs/catalog.json"
+
+        def pool(*args, **kwargs):
+            calls.append("pool")
+            return MagicMock()
+
+        with patch("floatcsep.experiment.ProcessPoolExecutor", side_effect=pool) as mock_pool:
+            exp.run()
+        self.assertEqual(calls, ["catalog", "pool"])
+        self.assertTrue(exp.task_graph.ran_parallel)
+        kw, queue = mock_pool.call_args.kwargs["initargs"]
+        self.assertEqual(kw["catalog"], "/abs/catalog.json")
+        self.assertFalse(kw["logging"])
+        self.assertEqual(mock_pool.call_args.kwargs["mp_context"].get_start_method(), "spawn")
+
+    def test_worker_logs_to_queue(self):
+        log = logging.getLogger("floatLogger")
+        handlers, level = log.handlers[:], log.level
+        q = queue.Queue()
+
+        def fake_experiment(**kwargs):
+            log.info("Setting up experiment")
+            return MagicMock(models=[])
+
+        try:
+            with patch("floatcsep.experiment.Experiment", side_effect=fake_experiment):
+                init_worker({}, q)
+            log.info("Running model")
+        finally:
+            log.handlers, log.level = handlers, level
+            _worker.clear()
+        self.assertEqual([q.get_nowait().getMessage()], ["Running model"])
+        self.assertTrue(q.empty())

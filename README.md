@@ -120,7 +120,7 @@ information.
 
 If you use **floatCSEP** in your work, please cite it using the **“Cite this repository”** link on the right side of the GitHub page or with:
 
-> Iturrieta, P., Khawaja, A. M., Savran, W. H., & Schorlemmer, D. (2025). floatCSEP: An application to deploy and conduct reproducible and prospective earthquake forecasting (Version 0.3.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.15576250
+> Iturrieta, P., Khawaja, A. M., Savran, W. H., & Schorlemmer, D. (2026). floatCSEP: An application to deploy and conduct reproducible and prospective earthquake forecasting (Version 0.7.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.7953816
 
 # Support
      

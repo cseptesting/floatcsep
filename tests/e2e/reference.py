@@ -78,6 +78,8 @@ def prepare(case, meta=None):
 
     cfg = load_yaml(dst / "config.yml")
     cfg.setdefault("seed", SEED)
+    if os.environ.get("FLOATCSEP_REFERENCE_RUN_MODE"):
+        cfg["run_mode"] = os.environ["FLOATCSEP_REFERENCE_RUN_MODE"]
     models, models_path = model_list(cfg, dst)
     for m in models:
         name, conf = next(iter(m.items()))
