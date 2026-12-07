@@ -1,7 +1,8 @@
 import { MAGMA } from "./magma.js";
 
 /**
- * Leaflet layer that paints gridded cell values on a canvas.
+ * Leaflet layer that paints gridded cell values on a canvas, one value per screen pixel
+ * (the largest when several cells share a pixel), so small cells leave no seams.
  *
  * `setData({origins, dh, values})` sets the cells (values aligned with origins, NaN = empty);
  * `setRange(lo, hi)` sets the colour scale; `valueAt(latlng)` looks a cell up for tooltips.
@@ -95,31 +96,40 @@ export const GridLayer = L.Layer.extend({
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this._canvas.width, this._canvas.height);
     if (!this._cells) return;
-    ctx.scale(this._dpr, this._dpr);
+    const W = this._canvas.width, H = this._canvas.height, d = this._dpr;
     const { origins, dh, values } = this._cells;
     const map = this._map;
     const b = map.getBounds().pad(0.05);
-    const span = this._hi - this._lo;
-    const n = origins.length;
-    const rgb = this._rgb || (this._rgb = MAGMA.map((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]));
-    for (let i = 0; i < n; i++) {
+    const px = new Float32Array(W * H).fill(NaN);
+    for (let i = 0; i < origins.length; i++) {
       const v = values[i];
       if (!Number.isFinite(v)) continue;
       const [x, y] = origins[i];
       if (x + dh < b.getWest() || x > b.getEast() || y + dh < b.getSouth() || y > b.getNorth()) continue;
       const p0 = map.latLngToContainerPoint([y + dh, x]);
       const p1 = map.latLngToContainerPoint([y, x + dh]);
-      if (this.options.fill) {
-        ctx.fillStyle = this.options.fill;
-      } else {
-        let t = (v - this._lo) / span;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const ci = Math.round(t * 255);
-        const c = rgb[ci];
-        ctx.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},${this._alphaRamp[ci]})`;
+      const x0 = Math.max(Math.round(p0.x * d), 0), y0 = Math.max(Math.round(p0.y * d), 0);
+      const x1 = Math.min(Math.max(Math.round(p1.x * d), x0 + 1), W), y1 = Math.min(Math.max(Math.round(p1.y * d), y0 + 1), H);
+      for (let r = y0; r < y1; r++) {
+        for (let k = r * W + x0, e = r * W + x1; k < e; k++) if (!(px[k] >= v)) px[k] = v;
       }
-      ctx.fillRect(p0.x, p0.y, Math.max(p1.x - p0.x, 1), Math.max(p1.y - p0.y, 1));
     }
+    const rgb = this._rgb || (this._rgb = MAGMA.map((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]));
+    const fixed = this.options.fill ? L.DomUtil.create("canvas").getContext("2d") : null;
+    let fc = null;
+    if (fixed) { fixed.fillStyle = this.options.fill; fixed.fillRect(0, 0, 1, 1); fc = fixed.getImageData(0, 0, 1, 1).data; }
+    const img = ctx.createImageData(W, H), out = img.data, span = this._hi - this._lo;
+    for (let k = 0; k < px.length; k++) {
+      const v = px[k];
+      if (v !== v) continue;
+      const o = k * 4;
+      if (fc) { out[o] = fc[0]; out[o + 1] = fc[1]; out[o + 2] = fc[2]; out[o + 3] = fc[3]; continue; }
+      let t = (v - this._lo) / span;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ci = Math.round(t * 255), c = rgb[ci];
+      out[o] = c[0]; out[o + 1] = c[1]; out[o + 2] = c[2]; out[o + 3] = Math.round(this._alphaRamp[ci] * 255);
+    }
+    ctx.putImageData(img, 0, 0);
   },
 });
 

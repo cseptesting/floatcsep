@@ -20,4 +20,37 @@ An experiment can be browsed as a web dashboard: its region and catalog on a map
 
 These commands only read the stored results: they do not run models or tests, and need no Docker. Run ``export`` (or ``view``) again after a new ``floatcsep run`` to refresh the data.
 
-The dashboard folder holds the front end and the experiment data as JSON: ``manifest.json`` (experiment, region, magnitudes, time windows, models and tests), ``grid.json``, ``catalog.json``, one file per forecast in ``forecasts/``, the results in ``results/`` and the result figures in ``figures/``. Map tiles are loaded from the internet; everything else works offline.
+The dashboard folder holds the front end and the experiment data: ``manifest.json`` (experiment, region, magnitudes, time windows, models and tests), ``grid.json``, ``catalog.json``, one header and one binary rate file per forecast in ``forecasts/``, the results in ``results/`` and the pyCSEP test figures in ``figures/``. Map tiles are loaded from the internet; everything else works offline.
+
+
+Options
+-------
+
+Optional settings go under ``postprocess: dashboard:`` in the experiment configuration. Paths are relative to the configuration file.
+
+.. code-block:: yaml
+
+    postprocess:
+      dashboard:
+        citation: citation.json      # {apa, bibtex, ris}; otherwise built from the experiment fields
+        fair: fair.json              # F-UJI scores {F, A, I, R, FAIR} or a raw F-UJI response
+        logos:                       # footer logos, none by default
+          - logos/gfz.png
+          - {path: logos/csep.png, alt: CSEP, url: https://cseptesting.org}
+
+
+Links and embedding
+-------------------
+
+Each page keeps its state in the address, so a view can be linked, e.g. ``#/forecasts?model=m2&win=w40`` or ``#/results?test=t1&view=time``. Two query parameters change the page itself:
+
+* ``?embed=1`` hides the top bar and footer, for use in an ``<iframe>``.
+* ``?theme=light`` or ``?theme=dark`` forces a theme without saving it.
+
+For example, ``https://<user>.github.io/<repo>/?embed=1&theme=light#/results``.
+
+
+Publishing
+----------
+
+To publish a dashboard on GitHub Pages and assess its FAIRness, see :ref:`deploying`.

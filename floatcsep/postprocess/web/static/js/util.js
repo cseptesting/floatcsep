@@ -104,7 +104,7 @@ export function doiBadge(doi, text = false) {
   if (!doi) return null;
   doi = String(doi).replace(/^https?:\/\/(dx\.)?doi\.org\//, "").trim();
   const a = el("a", { class: text ? "doi" : "", href: `https://doi.org/${doi}`, target: "_blank", rel: "noopener", title: `doi:${doi}` });
-  if (text) { a.textContent = doi; return a; }
+  if (text || !/^10\.5281\/zenodo\./i.test(doi)) { a.className = "doi"; a.textContent = doi; return a; }
   const img = el("img", { src: `https://zenodo.org/badge/DOI/${doi}.svg`, alt: `DOI ${doi}`, style: { height: "20px", verticalAlign: "middle" } });
   img.addEventListener("error", () => { a.className = "doi"; a.replaceChildren(doi); });
   a.append(img);
@@ -141,16 +141,10 @@ export function poissonQuantiles(lambda, probs) {
 }
 
 // forecast decoding
-export function decodeU16(b64) {
-  const bin = atob(b64);
-  const buf = new ArrayBuffer(bin.length);
-  const u8 = new Uint8Array(buf);
-  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-  return new Uint16Array(buf);
-}
-export function cellValue(fc, i, k) {
-  const q = fc.q[i * fc.nm + k];
-  return q ? fc.vmin + ((q - 1) / 65534) * (fc.vmax - fc.vmin) : NaN;
+export async function getBytes(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status} ${url}`);
+  return new Uint8Array(await r.arrayBuffer());
 }
 
 // grid index: lon/lat -> cell index
@@ -171,6 +165,11 @@ export function downloadCSV(name, header, rows) {
   document.body.append(a);
   a.click();
   a.remove();
+}
+
+/** Writes the page state into the URL hash without reloading, so the view can be linked. */
+export function keep(page, params) {
+  history.replaceState(null, "", `#/${page}?${new URLSearchParams(params)}`);
 }
 
 export function debounce(fn, ms = 80) {
@@ -221,7 +220,6 @@ export function makeMap(node, opts = {}) {
   new Switch().addTo(map);
   setBase(lastBase);
   map.setBase = setBase;
-  map.retheme = () => {};
   return map;
 }
 

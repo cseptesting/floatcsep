@@ -4,7 +4,6 @@ the evaluation results and the front-end files. The folder can be served by any 
 server (``floatcsep serve``, ``python -m http.server``, GitHub Pages, ...).
 """
 
-import base64
 import json
 import logging
 import shutil
@@ -15,12 +14,12 @@ import numpy as np
 
 from floatcsep.utils.helpers import timewindow2str
 from .manifest import build_manifest
-from .meta import citation, fair_scores, find_cache
+from .meta import citation, fair_scores, read_record
 
 log = logging.getLogger("floatLogger")
 
 STATIC = Path(__file__).resolve().parent / "static"
-ARTIFACTS = Path(__file__).resolve().parents[1] / "artifacts"
+SPAN = 10.0
 
 
 def _dump(obj: Any, path: Path) -> None:
@@ -61,7 +60,7 @@ def export_grid(region: Any, out: Path) -> Optional[Dict[str, Any]]:
     if region is None:
         return None
     origins = np.asarray(region.origins(), dtype=float)
-    dh = float(region.dh)
+    dh = round(float(region.dh), 8)
     grid = {"dh": dh, "origins": _round(origins, 5), "outline": _outline(origins, dh)}
     _dump(grid, out / "grid.json")
     return {"file": "grid.json", "n_cells": int(len(origins))}
@@ -164,9 +163,9 @@ def export_catalog(experiment: Any, manifest: Dict[str, Any], out: Path) -> Opti
     }
 
 
-def _encode_rates(rates: np.ndarray) -> Dict[str, Any]:
+def _encode_rates(rates: np.ndarray):
     """
-    Cumulative rates per cell and magnitude threshold, as quantized log10 values.
+    Rates per cell and magnitude bin as quantized log10 values.
 
     Parameters
     ----------
@@ -175,28 +174,25 @@ def _encode_rates(rates: np.ndarray) -> Dict[str, Any]:
 
     Returns
     -------
-    dict
-        ``vmin``/``vmax`` in log10 units, ``totals`` per threshold, and ``data`` as a
-        base64 little-endian uint16 array (row-major, cells x thresholds). 0 means no rate,
-        1..65535 map linearly onto [vmin, vmax].
+    tuple
+        A header with ``vmin``/``vmax`` (log10 units) and ``totals`` (expected events at or
+        above each bin), and the uint8 bytes (row-major, cells x bins). 0 means no rate,
+        1..255 map linearly onto [vmin, vmax]. Rates more than ``SPAN`` decades below the
+        largest are stored as ``vmin``, which keeps the step under 0.04 decades (about 5%).
     """
-    cum = np.cumsum(rates[:, ::-1], axis=1)[:, ::-1]
-    pos = cum > 0
-    with np.errstate(divide="ignore"):
-        lg = np.where(pos, np.log10(np.where(pos, cum, 1.0)), np.nan)
+    totals = _round(np.cumsum(rates[:, ::-1], axis=1)[:, ::-1].sum(axis=0), 4)
+    pos = rates > 0
+    q = np.zeros(rates.shape, dtype=np.uint8)
     if not pos.any():
-        return {"vmin": 0.0, "vmax": 1.0, "totals": _round(cum.sum(axis=0), 4), "data": ""}
-    vmin, vmax = float(np.nanmin(lg)), float(np.nanmax(lg))
+        return {"vmin": 0.0, "vmax": 1.0, "totals": totals}, q.tobytes()
+    lg = np.log10(rates[pos])
+    vmax = float(lg.max())
+    vmin = max(float(lg.min()), vmax - SPAN)
+    lg = np.maximum(lg, vmin)
     if vmax <= vmin:
         vmax = vmin + 1.0
-    q = np.zeros(lg.shape, dtype=np.uint16)
-    q[pos] = np.round((lg[pos] - vmin) / (vmax - vmin) * 65534).astype(np.uint16) + 1
-    return {
-        "vmin": vmin,
-        "vmax": vmax,
-        "totals": _round(cum.sum(axis=0), 4),
-        "data": base64.b64encode(q.astype("<u2").tobytes()).decode("ascii"),
-    }
+    q[pos] = np.round((lg - vmin) / (vmax - vmin) * 254).astype(np.uint8) + 1
+    return {"vmin": vmin, "vmax": vmax, "totals": totals}, q.tobytes()
 
 
 def _read_rates(fc: Any):
@@ -243,21 +239,27 @@ def export_forecasts(experiment: Any, manifest: Dict[str, Any], out: Path) -> No
             if rates is None:
                 continue
 
+            head, data = _encode_rates(rates)
+            rel = f"forecasts/{mrec['id']}_{win['id']}"
+            (out / "forecasts").mkdir(parents=True, exist_ok=True)
+            (out / f"{rel}.bin").write_bytes(data)
             rec = {
                 "model": mrec["id"],
                 "window": win["id"],
                 "mags": _round(mags, 3),
                 "n_cells": int(rates.shape[0]),
-                **_encode_rates(rates),
+                "data": f"{rel}.bin",
+                **head,
             }
             origins = np.asarray(fregion.origins(), dtype=float)
             if ref is not None and origins.shape == ref.shape and np.allclose(origins, ref):
                 rec["grid"] = "region"
             else:
-                rec["grid"] = {"dh": float(fregion.dh), "origins": _round(origins, 5)}
-            rel = f"forecasts/{mrec['id']}_{win['id']}.json"
-            _dump(rec, out / rel)
-            mrec["forecasts"][win["id"]] = rel
+                rec["grid"] = {"dh": round(float(fregion.dh), 8), "origins": _round(origins, 5)}
+            _dump(rec, out / f"{rel}.json")
+            mrec["forecasts"][win["id"]] = f"{rel}.json"
+            mrec["totals"][win["id"]] = rec["totals"]
+            mrec.setdefault("mags", rec["mags"])
             log.info(f"\tForecast {model.name} / {win['label']}")
 
 
@@ -322,6 +324,7 @@ def export_results(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict
 
 
 def export_figures(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict[str, Any]:
+    """Copies the pyCSEP test figures, the only figures the pages show."""
     reg = experiment.registry
     figs = reg.figures or {}
     wid = {w["key"]: w["id"] for w in manifest["time_windows"]}
@@ -329,46 +332,26 @@ def export_figures(experiment: Any, manifest: Dict[str, Any], out: Path) -> Dict
     tid = {t["name"]: t["id"] for t in manifest["tests"]}
     result: Dict[str, Any] = {"windows": {}}
 
-    def copy(rel: Any, dest: str) -> Optional[str]:
+    def copy(rel: Any, w: str) -> Optional[str]:
         src = reg.abs(reg.run_dir, rel)
         if not src.exists():
             return None
+        dest = f"figures/{w}/{Path(str(rel)).name}"
         (out / dest).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, out / dest)
         return dest
 
-    for key in ("main_catalog_map", "main_catalog_time"):
-        if key in figs:
-            d = copy(figs[key], f"figures/{Path(str(figs[key])).name}")
-            if d:
-                result[key] = d
-
     for wkey, w in wid.items():
         wf = figs.get(wkey) or {}
-        entry: Dict[str, Any] = {"tests": {}, "forecasts": {}}
-        for k in ("catalog_map", "catalog_time"):
-            if k in wf:
-                d = copy(wf[k], f"figures/{w}/{Path(str(wf[k])).name}")
-                if d:
-                    entry[k] = d
+        tests: Dict[str, str] = {}
         for tname, t in tid.items():
-            if tname in wf:
-                d = copy(wf[tname], f"figures/{w}/{Path(str(wf[tname])).name}")
-                if d:
-                    entry["tests"][t] = d
+            if tname in wf and (d := copy(wf[tname], w)):
+                tests[t] = d
             for mname, m in mid.items():
                 k = f"{tname}_{mname}"
-                if k in wf:
-                    d = copy(wf[k], f"figures/{w}/{Path(str(wf[k])).name}")
-                    if d:
-                        entry["tests"][f"{t}:{m}"] = d
-        for mname, m in mid.items():
-            fk = (wf.get("forecasts") or {}).get(mname)
-            if fk:
-                d = copy(fk, f"figures/{w}/{Path(str(fk)).name}")
-                if d:
-                    entry["forecasts"][m] = d
-        result["windows"][w] = entry
+                if k in wf and (d := copy(wf[k], w)):
+                    tests[f"{t}:{m}"] = d
+        result["windows"][w] = {"tests": tests}
     return result
 
 
@@ -378,11 +361,26 @@ def export_static(out: Path) -> None:
             dest = out / src.relative_to(STATIC)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
-    logos = out / "logos"
-    logos.mkdir(exist_ok=True)
-    if ARTIFACTS.exists():
-        for src in ARTIFACTS.glob("*.png"):
-            shutil.copy2(src, logos / src.name)
+
+
+def export_logos(reg: Any, logos: List[Any], out: Path) -> List[Dict[str, Any]]:
+    """
+    Copies the footer logos named under ``postprocess: dashboard: logos``.
+
+    Each entry is a path relative to the configuration file, or a dict with ``path`` and
+    optional ``alt`` and ``url``.
+    """
+    result = []
+    for item in logos or []:
+        item = item if isinstance(item, dict) else {"path": item}
+        src = Path(reg.abs(item["path"]))
+        if not src.exists():
+            log.warning(f"Logo {src} not found")
+            continue
+        (out / "logos").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, out / "logos" / src.name)
+        result.append({"src": f"logos/{src.name}", "alt": item.get("alt", src.stem), "url": item.get("url")})
+    return result
 
 
 def export_experiment(
@@ -415,10 +413,11 @@ def export_experiment(
     log.info(f"Exporting dashboard to {out}")
 
     manifest = build_manifest(experiment)
-    roots = [Path.cwd(), Path(reg.workdir).resolve(), Path(__file__).resolve().parents[3]]
+    opts = (experiment.postprocess or {}).get("dashboard") or {}
+    path = lambda k: Path(reg.abs(opts[k])) if opts.get(k) else None
     exp = manifest["experiment"]
-    exp["citation"] = citation(exp, find_cache("citation_cache.json", roots))
-    exp["fair"] = fair_scores(exp.get("doi"), find_cache("fuji_cache.json", roots))
+    exp["citation"] = citation(exp, read_record(path("citation"), exp.get("doi")))
+    exp["fair"] = fair_scores(read_record(path("fair"), exp.get("doi")))
     manifest["grid"] = export_grid(getattr(experiment, "region", None), out)
     manifest["catalog"] = export_catalog(experiment, manifest, out)
     if forecasts:
@@ -426,6 +425,7 @@ def export_experiment(
     manifest["results"] = export_results(experiment, manifest, out) if results else None
     manifest["figures"] = export_figures(experiment, manifest, out) if figures else None
     export_static(out)
+    manifest["branding"] = {"logos": export_logos(reg, opts.get("logos"), out)}
     _dump(manifest, out / "manifest.json")
     log.info("Dashboard exported")
     return out

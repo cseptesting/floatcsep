@@ -1,37 +1,38 @@
 @font-face {
-  font-family: "Noto Sans";
-  src: url("../fonts/NotoSans-Regular.ttf") format("truetype");
-  font-weight: 400;
+  font-family: "Source Sans 3";
+  src: url("../fonts/SourceSans3.woff2") format("woff2");
+  font-weight: 200 900;
   font-display: swap;
 }
 @font-face {
-  font-family: "Noto Sans";
-  src: url("../fonts/NotoSans-Bold.ttf") format("truetype");
-  font-weight: 700;
+  font-family: "Source Code Pro";
+  src: url("../fonts/SourceCodePro.woff2") format("woff2");
+  font-weight: 200 900;
   font-display: swap;
 }
 
 :root {
-  --bg: #f4f6f9;
+  --bg: #ffffff;
   --surface: #ffffff;
-  --surface-2: #eaeef4;
-  --line: #d6dce6;
-  --line-2: #c0c9d6;
-  --ink: #0f172a;
-  --ink-2: #4b5768;
-  --ink-3: #5f6a7b;
-  --accent: #0f9b8e;
-  --accent-ink: #0b6f66;
-  --accent-soft: rgba(15, 155, 142, 0.12);
+  --surface-2: #eef2f5;
+  --line: #d5dde4;
+  --line-2: #b9c5d0;
+  --ink: #14263a;
+  --ink-2: #4a5866;
+  --ink-3: #5a6876;
+  --accent: #c9970f;
+  --accent-ink: #2b6a98;
+  --accent-soft: rgba(201, 151, 15, 0.16);
   --good: #0a7a35;
   --bad: #d03b3b;
   --warn: #c98500;
-  --grid: #e3e8ef;
-  --focus: #2a78d6;
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --radius: 6px;
+  --grid: #e6ebf0;
+  --focus: #c9970f;
+  --shadow: none;
+  --radius: 0;
+  --logo-bg: transparent;
   --s1: var(--series-1);
-  --series-1: #2a78d6;
+  --series-1: #2b6a98;
   --series-2: #eb6834;
   --series-3: #1baf7a;
   --series-4: #eda100;
@@ -45,7 +46,8 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
+  --radius: 6px;
     --bg: #020617;
     --surface: #0b1120;
     --surface-2: #131c30;
@@ -63,6 +65,7 @@
     --grid: #182238;
     --focus: #3987e5;
     --shadow: none;
+    --logo-bg: #e9edf2;
     --series-1: #3987e5;
     --series-2: #d95926;
     --series-3: #199e70;
@@ -77,6 +80,7 @@
   }
 }
 :root[data-theme="dark"] {
+  --radius: 6px;
   --bg: #020617;
   --surface: #0b1120;
   --surface-2: #131c30;
@@ -94,6 +98,7 @@
   --grid: #182238;
   --focus: #3987e5;
   --shadow: none;
+  --logo-bg: #e9edf2;
   --series-1: #3987e5;
   --series-2: #d95926;
   --series-3: #199e70;
@@ -107,12 +112,14 @@
   color-scheme: dark;
 }
 
+:root[data-embed] .topbar, :root[data-embed] .footer { display: none; }
+
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
 body {
   background: var(--bg);
   color: var(--ink);
-  font-family: "Noto Sans", "Segoe UI", system-ui, sans-serif;
+  font-family: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
@@ -136,8 +143,10 @@ button, select, input { font: inherit; color: inherit; }
   max-width: 1440px; margin: 0 auto; padding: 0 20px;
   height: 56px; display: flex; align-items: center; gap: 20px;
 }
+code, .doi, .badge-label, .readout, .stepper, .drange, .cell-tip, table.data td { font-family: "Source Code Pro", ui-monospace, monospace; }
+code { font-size: 12px; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.brand img { height: 26px; width: auto; }
+.brand img { height: 26px; width: auto; background: var(--logo-bg); padding: 2px 6px; border-radius: 4px; }
 .brand .exp-name {
   font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -270,10 +279,10 @@ table.data tbody tr.selected { background: var(--accent-soft); }
 .table-scroll { overflow: auto; max-height: 360px; }
 
 /* definition lists */
-.props { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
+.props { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; align-items: baseline; }
 .props dt { color: var(--ink-2); }
 .props dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.props dd code { font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 3px; }
+.props dd code { display: block; }
 details.section { border-bottom: 1px solid var(--line); }
 details.section:last-child { border-bottom: 0; }
 details.section > summary {
@@ -309,8 +318,7 @@ details.section > .body { padding: 0 14px 12px; }
   max-width: 1440px; margin: 0 auto; padding: 16px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 18px; font-size: 12px;
 }
 .footer-inner .logos { margin-left: auto; display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
-.footer-inner .logos img { height: 18px; width: auto; opacity: 0.85; }
-.footer-inner .logos img.tall { height: 24px; }
+.footer-inner .logos img { height: 24px; width: auto; opacity: 0.85; }
 .footer-inner a { color: #cbd5e1; }
 
 @media (max-width: 720px) {
@@ -366,7 +374,7 @@ details.section > .body { padding: 0 14px 12px; }
 .fair .pill { display: inline-flex; flex-direction: column; align-items: center; min-width: 42px; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); }
 .fair .pill b { font-size: 15px; }
 .fair .pill span { font-size: 11px; color: var(--ink-2); }
-.cite-box { width: 100%; min-height: 120px; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink);
+.cite-box { width: 100%; min-height: 120px; font: 12px/1.45 "Source Code Pro", ui-monospace, monospace; color: var(--ink);
   background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; resize: vertical; }
 .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; }
 .flow .n { font-size: 26px; font-weight: 700; line-height: 1.1; }
@@ -379,7 +387,7 @@ details.section > .body { padding: 0 14px 12px; }
 body { font-size: 14.5px; }
 .page { gap: var(--gap); padding-top: 18px; }
 .stack { gap: var(--gap); }
-.panel { border-radius: 8px; }
+.panel { border-radius: var(--radius); }
 .panel-head { padding: 12px 16px; min-height: 48px; }
 .panel-head h2 { font-size: 15px; }
 .panel-head .sub { font-size: 12.5px; }
@@ -404,6 +412,8 @@ select, .input, .btn { min-height: 34px; }
 .rail .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .stepper { display: grid; grid-template-columns: 34px 1fr 34px; gap: 4px; }
 .stepper .btn { padding: 0; font-size: 18px; line-height: 1; }
+.stepper select { min-width: 0; text-overflow: ellipsis; }
+@media (max-width: 480px) { .stepper select { font-size: 12px; letter-spacing: -0.02em; } }
 .readout { margin: 0; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; }
 .readout b { color: var(--ink); }
 @media (max-width: 1100px) { .rail { position: static; } }

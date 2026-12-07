@@ -24,7 +24,7 @@ dashboard/
   manifest.json          experiment, region, magnitudes, time_windows, models, tests + file references
   grid.json              region cell origins, cell size, outline (GeoJSON)
   catalog.json           main catalog as column arrays (id, t [ms], lat, lon, depth, mag)
-  forecasts/m<i>_w<j>.json   one file per model and window (see below)
+  forecasts/m<i>_w<j>.json   header per model and window, with its .bin rates (see below)
   results/index.json     one record per (window, test, model): observed statistic, quantile, status,
                          distribution percentiles or Poisson parameters or confidence interval
   results/w*_t*_m*.json  full test distributions, loaded on demand
@@ -33,11 +33,14 @@ dashboard/
 
 ### Forecast files
 
-`rates` (cells x magnitude bins) are turned into cumulative rates per threshold
-(M >= m_k), then log10 and quantized to uint16: `0` means no rate, `1..65535` map linearly
-onto `[vmin, vmax]`. `data` is the base64 of that array (row-major, cells x thresholds);
-`totals` is the expected number of events per threshold; `grid` is `"region"` when the
-forecast shares the experiment grid, otherwise its own `{dh, origins}`.
+Each forecast is a small JSON header plus a binary file. The binary holds the rate of every
+cell and magnitude bin as log10 values quantized to uint8 (row-major, cells x bins): `0`
+means no rate, `1..255` map linearly onto `[vmin, vmax]` from the header. Rates more than 10
+decades below the largest are stored as `vmin`, so a step is at most 0.04 decades (about
+5%). The header holds `mags`, `vmin`, `vmax`, `totals` (expected events at or above each
+bin, exact), `data` (the binary file) and `grid` (`"region"` when the forecast shares the
+experiment grid, otherwise its own `{dh, origins}`). `totals` are also copied into the
+manifest, so pages compare models without loading their forecasts.
 
 ## Front end
 
@@ -47,5 +50,5 @@ Maps are Leaflet (`vendor/leaflet`), charts are Apache ECharts (`vendor/echarts`
 forecast raster is a canvas layer (`js/gridlayer.js`). Colours and spacing are CSS custom
 properties in `css/app.css` (light and dark).
 
-Basemap tiles come from CARTO, Esri and OpenStreetMap, so maps need internet access;
+Basemap tiles come from Esri, so maps need internet access;
 everything else works offline.

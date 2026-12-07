@@ -1,4 +1,4 @@
-import { el, panel, seg, fmt, doiBadge, makeMap, outlineStyle, seriesColor, css } from "../util.js";
+import { el, panel, seg, fmt, doiBadge, makeMap, outlineStyle, seriesColor, css, getJSON } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
 import { GridLayer } from "../gridlayer.js";
 
@@ -32,7 +32,7 @@ function header(m) {
   const right = el("div", { class: "stack", style: { gap: "8px", alignItems: "flex-end" } });
   if (e.fair) {
     const tone = (v) => (v >= 75 ? css("--good") : v >= 40 ? css("--warn") : css("--bad"));
-    right.append(el("span", { class: "note" }, "FAIR score, F-UJI"),
+    right.append(el("a", { class: "note", href: "https://github.com/pangaea-data-publisher/fuji", target: "_blank", rel: "noopener" }, `FAIR score, F-UJI${e.fair.assessed ? `, ${e.fair.assessed}` : ""}`),
       el("div", { class: "fair" }, ["F", "A", "I", "R", "FAIR"].filter((k) => e.fair[k] !== undefined).map((k) =>
         el("span", { class: "pill", style: { borderColor: tone(e.fair[k]) } }, el("b", { style: { color: tone(e.fair[k]) } }, `${Math.round(e.fair[k])}`), el("span", {}, k)))));
   }
@@ -98,7 +98,7 @@ function testsList(m) {
         ["Function", code(t.func)],
         ["Arguments", t.func_kwargs && Object.keys(t.func_kwargs).length ? code(t.func_kwargs) : null],
         ["Reference", t.ref_model],
-        ["Plot", t.plot_func && t.plot_func.length ? code(t.plot_func.join(", ")) : null],
+        ["Plot", t.plot_func && t.plot_func.length ? el("div", {}, ...t.plot_func.map(code)) : null],
       ])));
 }
 
@@ -113,7 +113,7 @@ function citeBlock(e) {
   } }, "Copy");
   const fmtSeg = seg([["apa", "APA"], ["bibtex", "BibTeX"], ["ris", "RIS"]], "apa", (v) => { box.value = c[v] || ""; });
   return panel("Citation", el("div", { class: "stack", style: { gap: "8px" } },
-    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, fmtSeg, copy, el("span", { class: "note", style: { marginLeft: "auto" } }, `Source: ${c.source === "DataCite" ? "DataCite" : "experiment metadata"}`)),
+    el("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, fmtSeg, copy, el("span", { class: "note", style: { marginLeft: "auto" } }, `Source: ${c.source}`)),
     box));
 }
 
@@ -192,15 +192,25 @@ export async function render(root, ctx) {
   map = makeMap(mapNode);
   if (r.bbox) map.fitBounds([[r.bbox[1], r.bbox[0]], [r.bbox[3], r.bbox[2]]], { padding: [10, 10] });
   else map.setView([0, 0], 2);
-  let outline = null, cells = null;
+  let outline = null, cells = null, events = null;
+  const cat = m.catalog && m.catalog.file ? getJSON(m.catalog.file).then((c) => c.testing).catch(() => null) : null;
   const draw = async () => {
     if (!ctx.gridPromise) return;
     const g = await ctx.gridPromise;
     if (cells) cells.remove();
     if (outline) outline.remove();
+    if (events) events.remove();
     cells = new GridLayer({ fill: css("--accent-soft") }).addTo(map);
     cells.setData({ origins: g.origins, dh: g.dh, values: new Float32Array(g.origins.length).fill(1) });
     if (g.outline) outline = L.geoJSON(g.outline, { style: outlineStyle() }).addTo(map);
+    const c = cat && (await cat);
+    if (!c || !map) return;
+    const canvas = L.canvas({ padding: 0.3 }), m0 = r.mag_min ?? Math.min(...c.mag);
+    events = L.layerGroup();
+    for (let i = 0; i < c.n; i++) {
+      L.circleMarker([c.lat[i], c.lon[i]], { renderer: canvas, interactive: false, radius: 3 + Math.max(0, c.mag[i] - m0) * 2.2, color: css("--surface"), weight: 1, fillColor: css("--ink"), fillOpacity: 0.85 }).addTo(events);
+    }
+    events.addTo(map);
   };
   await draw();
 

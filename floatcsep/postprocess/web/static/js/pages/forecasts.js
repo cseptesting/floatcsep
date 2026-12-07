@@ -1,4 +1,4 @@
-import { el, panel, select, field, fmt, getJSON, makeMap, outlineStyle, css, decodeU16, cellValue, doiBadge, seriesColor, debounce } from "../util.js";
+import { el, panel, select, field, fmt, getJSON, getBytes, makeMap, outlineStyle, css, doiBadge, seriesColor, debounce, keep } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
 import { GridLayer, drawColorbar } from "../gridlayer.js";
 
@@ -10,29 +10,23 @@ async function loadForecast(m, modelId, winId) {
   if (!rel) return null;
   const raw = await getJSON(rel);
   if (!raw._q) {
-    raw._q = decodeU16(raw.data || "");
-    raw.data = "";
+    raw._q = await getBytes(raw.data);
+    raw._lut = Float64Array.from({ length: 256 }, (_, q) => (q ? Math.pow(10, raw.vmin + ((q - 1) / 254) * (raw.vmax - raw.vmin)) : 0));
   }
-  return { q: raw._q, nm: raw.mags.length, vmin: raw.vmin, vmax: raw.vmax, mags: raw.mags, totals: raw.totals, n: raw.n_cells, grid: raw.grid };
+  return { q: raw._q, lut: raw._lut, nm: raw.mags.length, vmin: raw.vmin, vmax: raw.vmax, mags: raw.mags, totals: raw.totals, n: raw.n_cells, grid: raw.grid };
 }
 
-/** log10 rate per cell for magnitude bins k0..k1, from the cumulative N(>=M) values. */
+/** log10 rate per cell summed over magnitude bins k0..k1. */
 function valuesAt(fc, k0, k1) {
   const out = new Float32Array(fc.n);
   const finite = [];
-  const last = k1 >= fc.nm - 1;
+  const hi = Math.min(k1, fc.nm - 1);
   for (let i = 0; i < fc.n; i++) {
-    const a = cellValue(fc, i, k0);
-    let v = a;
-    if (!last && Number.isFinite(a)) {
-      const b = cellValue(fc, i, k1 + 1);
-      if (Number.isFinite(b)) {
-        const d = Math.pow(10, a) - Math.pow(10, b);
-        v = d > 0 ? Math.log10(d) : NaN;
-      }
-    }
+    let s = 0;
+    for (let k = k0; k <= hi; k++) s += fc.lut[fc.q[i * fc.nm + k]];
+    const v = s > 0 ? Math.log10(s) : NaN;
     out[i] = v;
-    if (Number.isFinite(v)) finite.push(v);
+    if (s > 0) finite.push(v);
   }
   finite.sort((a, b) => a - b);
   const count = finite.length;
@@ -48,7 +42,9 @@ export async function render(root, ctx) {
   }
   const grid = ctx.gridPromise ? await ctx.gridPromise : null;
   const mags = m.magnitudes || [];
-  const state = { model: models[0].id, win: Object.keys(models[0].forecasts)[0], k: 0, k1: Math.max(0, mags.length - 1), range: null, lock: false, showCat: true };
+  const p = ctx.params || {};
+  const pm = models.find((x) => x.id === p.model) || models[0];
+  const state = { model: pm.id, win: pm.forecasts[p.win] ? p.win : Object.keys(pm.forecasts)[0], k: 0, k1: Math.max(0, mags.length - 1), range: null, lock: false, showCat: true };
   let fc = null, cur = null, catalog = null;
   const thr = () => (fc ? fc.mags : mags)[state.k];
   const dm = mags.length > 1 ? +(mags[1] - mags[0]).toFixed(4) : (r.mag_bin || 0.1);
@@ -227,13 +223,13 @@ export async function render(root, ctx) {
     events.addTo(map);
   }
 
-  async function drawComparison() {
+  function drawComparison() {
     const c = chrome();
     const series = [];
     for (const [i, mod] of m.models.entries()) {
-      const f = await loadForecast(m, mod.id, state.win).catch(() => null);
-      if (!f) continue;
-      series.push({ name: mod.name, type: "line", data: f.mags.map((mg, k) => [mg, f.totals[k] > 0 ? f.totals[k] : null]), symbol: "circle", symbolSize: 5, lineStyle: { width: 2, color: seriesColor(i) }, itemStyle: { color: seriesColor(i) }, emphasis: { focus: "series" } });
+      const t = mod.totals && mod.totals[state.win];
+      if (!t) continue;
+      series.push({ name: mod.name, type: "line", data: mod.mags.map((mg, k) => [mg, t[k] > 0 ? t[k] : null]), symbol: "circle", symbolSize: 5, lineStyle: { width: 2, color: seriesColor(i) }, itemStyle: { color: seriesColor(i) }, emphasis: { focus: "series" } });
     }
     chart.setOption({
       ...c,
@@ -253,6 +249,7 @@ export async function render(root, ctx) {
   }
 
   async function refresh() {
+    keep("forecasts", { model: state.model, win: state.win });
     drawModelMeta();
     document.getElementById("cb-note").textContent = "loading…";
     fc = await loadForecast(m, state.model, state.win).catch((e) => { console.error(e); return null; });
@@ -276,7 +273,7 @@ export async function render(root, ctx) {
   if (m.catalog && m.catalog.file) getJSON(m.catalog.file).then((c) => { catalog = c.testing; draw(); });
   await refresh();
 
-  onTheme = () => { map.retheme(); drawOutline(); drawEvents(); drawComparison(); };
+  onTheme = () => { drawOutline(); drawEvents(); drawComparison(); };
   window.addEventListener("fc-theme", onTheme);
 }
 

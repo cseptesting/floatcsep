@@ -193,6 +193,7 @@ Collaborators
    guide/postprocess_config.rst
    guide/executing_experiment.rst
    guide/dashboard.rst
+   guide/deploying.rst
 
 
 .. sidebar-links::

@@ -7,8 +7,10 @@
   <link rel="icon" href="logos/logo.png">
   <script>
     try {
-      var t = localStorage.getItem("fc-theme");
-      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      var q = new URLSearchParams(location.search), h = document.documentElement;
+      if (q.get("embed") === "1") h.setAttribute("data-embed", "");
+      var t = q.get("theme") || localStorage.getItem("fc-theme");
+      if (t === "light" || t === "dark") h.setAttribute("data-theme", t);
     } catch (e) {}
   </script>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
@@ -52,13 +54,7 @@
       <span id="footer-version">floatCSEP</span>
       <a href="https://cseptesting.org" target="_blank" rel="noopener">CSEP</a>
       <a href="https://floatcsep.readthedocs.io" target="_blank" rel="noopener">Documentation</a>
-      <div class="logos">
-        <img src="logos/geoinquire_logo.png" alt="Geo-INQUIRE" class="tall">
-        <img src="logos/gfz_logo.png" alt="GFZ">
-        <img src="logos/ethz_logo.png" alt="ETH Zürich">
-        <img src="logos/efehr_logo.png" alt="EFEHR" class="tall">
-        <img src="logos/csep_logo.png" alt="CSEP" class="tall">
-      </div>
+      <div class="logos" id="footer-logos"></div>
     </div>
   </footer>
   <script src="vendor/leaflet/leaflet.js"></script>
