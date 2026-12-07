@@ -518,6 +518,7 @@ class Experiment:
             cpu_count = os.cpu_count() or 4
             workers = getattr(self, "concurrent_tasks", None) or min(cpu_count, 32)
             if self.__dict__.get("executor") == "processes":
+                self.catalog_repo.catalog
                 kw = dict(self.init_kwargs, logging=False)
                 kw["catalog"] = self.registry.abs(self.catalog_repo.cat_path).as_posix()
                 with ProcessPoolExecutor(workers, initializer=init_worker, initargs=(kw,)) as pool:
