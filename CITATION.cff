@@ -7,8 +7,9 @@ license: "BSD-3-Clause"
 repository-code: "https://github.com/cseptesting/floatcsep"
 url: "https://floatcsep.readthedocs.io"
 
-version: "0.3.0"
-doi: "10.5281/zenodo.15576250"
+version: "0.7.0"
+date-released: "2026-12-07"
+doi: "10.5281/zenodo.7953816"
 publisher: "Zenodo"
 
 authors:
