@@ -3,11 +3,13 @@ import filecmp
 import functools
 import hashlib
 import logging
+import multiprocessing
 import os
 import re
 import shutil
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
 from concurrent.futures import ProcessPoolExecutor
+from logging.handlers import QueueHandler, QueueListener
 from pathlib import Path
 from typing import Union, List, Dict, Sequence, Optional
 
@@ -246,7 +248,7 @@ class Experiment:
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
         self.latency = pandas.Timedelta(kwargs.get("latency") or 0).to_pytimedelta()
-        self.executor = kwargs.get("executor", "threads")
+        self.executor = kwargs.get("executor", "processes")
         if self.executor not in ("threads", "processes"):
             raise ValueError(f"executor must be 'threads' or 'processes', not '{self.executor}'")
         self.ledger = None
@@ -511,20 +513,30 @@ class Experiment:
                     ledger.mark(key, "pending")
             log.info(f"{len(pending)} tasks are pending until the catalog covers their windows")
         run = functools.partial(execute, self)
-        threads = self.run_mode == "parallel" and self.__dict__.get("executor") != "processes"
+        executor = self.__dict__.get("executor", "processes")
+        threads = self.run_mode == "parallel" and executor != "processes"
         for m in self.models:
             m.reuse_forecast = not threads
         if self.run_mode == "parallel":
             cpu_count = os.cpu_count() or 4
             workers = getattr(self, "concurrent_tasks", None) or min(cpu_count, 32)
-            if self.__dict__.get("executor") == "processes":
+            if executor == "processes":
                 self.catalog_repo.catalog
                 kw = dict(self.init_kwargs, logging=False)
                 kw["catalog"] = self.registry.abs(self.catalog_repo.cat_path).as_posix()
-                with ProcessPoolExecutor(workers, initializer=init_worker, initargs=(kw,)) as pool:
-                    self.task_graph.run_parallel(
-                        execute_in_worker, workers, pool=pool, estimate=self.estimate
-                    )
+                ctx = multiprocessing.get_context("spawn")
+                queue = ctx.Queue()
+                listener = QueueListener(queue, *log.handlers, respect_handler_level=True)
+                listener.start()
+                try:
+                    with ProcessPoolExecutor(
+                        workers, mp_context=ctx, initializer=init_worker, initargs=(kw, queue)
+                    ) as pool:
+                        self.task_graph.run_parallel(
+                            execute_in_worker, workers, pool=pool, estimate=self.estimate
+                        )
+                finally:
+                    listener.stop()
             else:
                 self.task_graph.run_parallel(run, workers, estimate=self.estimate)
         else:
@@ -933,14 +945,21 @@ def execute(exp: "Experiment", task: Task):
 _worker = {}
 
 
-def init_worker(kwargs: dict) -> None:
-    """Loads the experiment once in a worker process of a process pool."""
+def init_worker(kwargs: dict, queue) -> None:
+    """
+    Loads the experiment once in a worker process of a process pool. The worker logs to the
+    parent through ``queue``, and only errors while the experiment is loaded.
+    """
+    log.handlers = [QueueHandler(queue)]
+    log.propagate = False
+    log.setLevel(logging.ERROR)
     exp = Experiment(**kwargs)
     exp.stage_models(build=False)
     exp.set_tree()
     for m in exp.models:
         m.reuse_forecast = True
     _worker["exp"] = exp
+    log.setLevel(logging.DEBUG)
 
 
 def execute_in_worker(task: Task):
