@@ -1,5 +1,6 @@
 import { el, panel, seg, select, field, fmt, getJSON, css, seriesColor, poissonPmf, poissonQuantiles, percentile, keep } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis } from "../charts.js";
+import { summary } from "./summary.js";
 
 let charts = [], onTheme = null;
 
@@ -7,9 +8,10 @@ const TYPE_LABEL = { consistency: "Consistency", comparative: "Comparative", seq
 
 /** Pass/fail of a consistency result at level alpha; null when it cannot be decided. */
 function verdict(rec, alpha) {
+  if (rec.status === "not-valid") return null;
   const q = rec.quantile;
   if (Array.isArray(q)) {
-    const v = q.filter((x) => typeof x === "number" && Number.isFinite(x));
+    const v = q.filter((x) => typeof x === "number" && Number.isFinite(x) && x >= 0);
     if (!v.length) return null;
     return Math.min(...v) >= alpha / 2;
   }
@@ -48,12 +50,17 @@ export async function render(root, ctx) {
     root.append(el("div", { class: "empty span-12" }, "The results folder has no evaluation files yet."));
     return;
   }
+  charts = [];
+  let sumDraw = null;
+  if (m.summary) {
+    try { sumDraw = await summary(root, m, charts); } catch (e) { console.warn("summary", e); }
+  }
   const p = ctx.params || {};
   const td = m.experiment.exp_class === "Time-Dependent" && windows.length > 1;
   const state = {
     test: tests.some((t) => t.id === p.test) ? p.test : tests[0].id,
     win: wIdx[p.win] !== undefined ? p.win : windows[windows.length - 1].id,
-    alpha: 0.05, view: p.view === "window" || p.view === "time" ? p.view : (td ? "time" : "window"), figure: false, pick: null,
+    alpha: 0.05, days: "event", view: p.view === "window" || p.view === "time" ? p.view : (td ? "time" : "window"), figure: false, pick: null,
   };
   const testOf = () => tests.find((t) => t.id === state.test);
   const recs = () => index.filter((r) => r.test === state.test);
@@ -65,6 +72,9 @@ export async function render(root, ctx) {
   const step = (d) => { const i = wIdx[state.win] + d; if (i >= 0 && i < windows.length) { state.win = windows[i].id; winSel.value = state.win; update(); } };
   const winRow = el("div", { class: "stepper" }, el("button", { class: "btn", onclick: () => step(-1), title: "Previous window", "aria-label": "Previous window" }, "‹"), winSel, el("button", { class: "btn", onclick: () => step(1), title: "Next window", "aria-label": "Next window" }, "›"));
   const viewSeg = seg([["window", "Single window"], ["time", "All windows"]], state.view, (v) => { state.view = v; update(); }, false);
+  const eventWins = new Set(index.filter((r) => /N-Test/i.test(r.name || "") && r.observed_statistic > 0).map((r) => r.window));
+  const daysSeg = seg([["event", `Event days (${eventWins.size})`], ["all", "All days"]], state.days, (v) => { state.days = v; update(); }, false);
+  const daysField = field("Windows", daysSeg);
   const alphaSel = select([["0.01", "0.01"], ["0.05", "0.05"], ["0.1", "0.10"]], "0.05", (v) => { state.alpha = +v; update(); });
   const figCb = el("label", { class: "checkbox" }, el("input", { type: "checkbox", onchange: (e) => { state.figure = e.target.checked; update(); } }), "Show pyCSEP figure");
   const winField = field("Time window", winRow);
@@ -72,7 +82,7 @@ export async function render(root, ctx) {
   const right = el("div", { class: "span-8 stack" });
   root.append(left, right);
   left.append(panel("Tests", el("div", { class: "stack", style: { gap: "16px" } },
-    el("div", { class: "group" }, field("Test", testSel), windows.length > 1 ? field("Show", viewSeg) : null, winField),
+    el("div", { class: "group" }, field("Test", testSel), windows.length > 1 ? field("Show", viewSeg) : null, winField, td && eventWins.size ? daysField : null),
     el("div", { class: "group" }, field("Significance level α", alphaSel), m.figures ? figCb : null),
   ), { class: "rail" }));
   const tableWrap = el("div", { class: "table-scroll" });
@@ -97,7 +107,7 @@ export async function render(root, ctx) {
   mainPanel.append(legend);
 
   const main = makeChart(mainNode), detail = makeChart(detailNode);
-  charts = [main, detail];
+  charts.push(main, detail);
 
   function testInfoDraw() {
     const t = testOf();
@@ -211,11 +221,14 @@ export async function render(root, ctx) {
   function consistencyTime(t) {
     const c = chrome();
     const rows = recs();
+    const wl = td && state.days === "event" && eventWins.size ? windows.filter((w) => eventWins.has(w.id)) : windows;
+    const byKey = new Map(rows.map((r) => [r.model + "|" + r.window, r]));
+    const get = (mid, wid) => byKey.get(mid + "|" + wid);
     const series = models.map((mod, i) => {
-      const data = windows.map((w) => {
-        const r = rows.find((x) => x.model === mod.id && x.window === w.id);
-        if (!r) return null;
-        const q = Array.isArray(r.quantile) ? Math.min(...r.quantile.filter((x) => Number.isFinite(x))) : r.quantile;
+      const data = wl.map((w) => {
+        const r = get(mod.id, w.id);
+        if (!r || r.status === "not-valid") return null;
+        const q = Array.isArray(r.quantile) ? Math.min(...r.quantile.filter((x) => Number.isFinite(x) && x >= 0)) : r.quantile;
         return Number.isFinite(q) ? q : null;
       });
       return data.some((v) => v !== null) ? { name: mod.name, type: "line", data, symbol: "circle", symbolSize: 7, lineStyle: { width: 2, color: seriesColor(i) }, itemStyle: { color: seriesColor(i) }, connectNulls: false, emphasis: { focus: "series" } } : null;
@@ -227,15 +240,15 @@ export async function render(root, ctx) {
     main.setOption({
       ...c,
       legend: { ...c.legend, data: series.map((s) => s.name) },
-      grid: { ...c.grid, top: 36, bottom: windows.length > 6 ? 70 : 40 },
+      grid: { ...c.grid, top: 36, bottom: wl.length > 6 ? 70 : 40 },
       tooltip: { ...c.tooltip, trigger: "axis", valueFormatter: (v) => (v === null ? "–" : fmt.num(v, 3)) },
-      xAxis: { type: "category", data: windows.map((w) => (windows.length > 12 ? w.end.slice(0, 10) : w.label)), ...axis(), axisLabel: { ...axis().axisLabel, rotate: windows.length > 6 ? 30 : 0, interval: windows.length > 30 ? Math.ceil(windows.length / 15) : 0 } },
+      xAxis: { type: "category", data: wl.map((w) => (wl.length > 12 ? w.start.slice(0, 10) : w.label)), ...axis(), axisLabel: { ...axis().axisLabel, rotate: wl.length > 6 ? 30 : 0, interval: wl.length > 30 ? Math.ceil(wl.length / 15) : 0 } },
       yAxis: { type: "value", name: "Quantile", min: 0, max: 1, ...axis() },
       series: [...series, { type: "line", name: "α", data: [], markLine: { silent: true, symbol: "none", lineStyle: { color: css("--bad"), type: "dashed" }, label: { color: css("--bad"), formatter: twoSided ? `α/2 = ${thr}` : `α = ${thr}` }, data: [{ yAxis: thr }] } }],
     }, true);
     legend.replaceChildren();
     main.off("click");
-    table(windows.map((w, j) => [`${j + 1}`, ...models.map((mod) => { const r = rows.find((x) => x.model === mod.id && x.window === w.id); return r ? statusEl(verdict(r, state.alpha)) : "–"; })]), ["Window", ...models.map((x) => x.name)]);
+    table(wl.map((w) => [wl === windows ? `${wIdx[w.id] + 1}` : w.start.slice(0, 10), ...models.map((mod) => { const r = get(mod.id, w.id); return r ? statusEl(verdict(r, state.alpha)) : "–"; })]), ["Window", ...models.map((x) => x.name)]);
   }
 
   function comparativeWindow(t) {
@@ -406,6 +419,7 @@ export async function render(root, ctx) {
     const seqLike = t.type === "sequential" || t.type === "sequential_comparative";
     const single = seqLike || t.type === "batch";
     winField.style.display = seqLike || (state.view === "time" && t.type !== "batch") ? "none" : "";
+    daysField.style.display = state.view === "time" && t.type === "consistency" ? "" : "none";
     if (viewSeg.parentElement) viewSeg.parentElement.style.display = single ? "none" : "";
     if (seqLike) sequential(t);
     else if (t.type === "consistency") (state.view === "time" && windows.length > 1 ? consistencyTime : consistencyWindow)(t);
@@ -419,7 +433,7 @@ export async function render(root, ctx) {
   }
   update();
 
-  onTheme = () => update();
+  onTheme = () => { update(); if (sumDraw) sumDraw(); };
   window.addEventListener("fc-theme", onTheme);
 }
 
