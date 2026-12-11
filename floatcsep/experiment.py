@@ -250,6 +250,7 @@ class Experiment:
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
         self.latency = pandas.Timedelta(kwargs.get("latency") or 0).to_pytimedelta()
+        self.test_latency = pandas.Timedelta(kwargs.get("test_latency") or 0).to_pytimedelta()
         self.concurrent_tasks = kwargs.get("concurrent_tasks", None)
         self.executor = kwargs.get("executor", "processes")
         if self.executor not in ("threads", "processes"):
@@ -469,7 +470,8 @@ class Experiment:
         coverage = self.catalog_repo.coverage
         if coverage is not None:
             coverage -= self.latency
-            log.info(f"Catalog coverage: windows up to {coverage} can be forecast and tested")
+            log.info(f"Catalog coverage: windows up to {coverage} can be forecast")
+            log.info(f"Windows up to {coverage - self.test_latency} can be tested")
         self.ledger = Ledger(
             Path(self.registry.run_dir, "ledger.db"),
             self.registry.workdir,
@@ -487,6 +489,7 @@ class Experiment:
             seed=self.seed,
             catalog=self.registry.abs(self.catalog_repo.cat_path) if self.catalog_repo.cat_path else None,
             coverage=coverage,
+            test_latency=self.test_latency,
             frozen=self.catalog_repo.mode == "incremental",
             filters={
                 "test": self.space.filters(),
@@ -772,6 +775,7 @@ def plan_tasks(
     coverage: datetime.datetime = None,
     frozen: bool = False,
     filters: dict = None,
+    test_latency: datetime.timedelta = None,
 ) -> TaskGraph:
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
@@ -811,6 +815,9 @@ def plan_tasks(
             not depend on the main catalog).
         filters: The settings the test and input catalogs are filtered with, part of their
             spec, so changing them makes the catalogs (and what uses them) stale.
+        test_latency: Time a window waits after its end before it is tested, e.g. so that its
+            events are revised (forecasts from the real-time catalog, tests a week later): a
+            window is tested once ``coverage - test_latency`` reaches its end. None: no wait.
 
     Returns:
         The task graph.
@@ -826,7 +833,10 @@ def plan_tasks(
         return "test_catalog", None, w, None
 
     def covered(w, edge):
-        return coverage is None or str2timewindow(w)[edge] <= coverage
+        if coverage is None:
+            return True
+        lag = test_latency if edge == 1 and test_latency else datetime.timedelta(0)
+        return str2timewindow(w)[edge] <= coverage - lag
 
     def add(task, deps=(), ready=True):
         if ready and all(d in graph.tasks for d in deps):

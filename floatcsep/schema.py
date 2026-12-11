@@ -70,6 +70,7 @@ EXPERIMENT = {
     "concurrent_tasks",
     "executor",
     "latency",
+    "test_latency",
     *TIME,
     *REGION,
 }
@@ -134,6 +135,7 @@ TYPES = {
         "test_config": (str, list),
         "postprocess": dict,
         "latency": (str, *NUM),
+        "test_latency": (str, *NUM),
     },
     "time_config": {
         "start_date": DATE,
