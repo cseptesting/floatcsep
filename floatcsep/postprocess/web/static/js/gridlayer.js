@@ -1,12 +1,6 @@
 import { MAGMA } from "./magma.js";
 
-/**
- * Leaflet layer that paints gridded cell values on a canvas, one value per screen pixel
- * (the largest when several cells share a pixel), so small cells leave no seams.
- *
- * `setData({origins, dh, values})` sets the cells (values aligned with origins, NaN = empty);
- * `setRange(lo, hi)` sets the colour scale; `valueAt(latlng)` looks a cell up for tooltips.
- */
+// canvas layer of cell values, one value per screen pixel (the largest), so small cells leave no seams
 export const GridLayer = L.Layer.extend({
   initialize(options) {
     L.setOptions(this, { alphaMin: 0.15, alphaMax: 0.9, pane: "overlayPane", ...options });
@@ -133,12 +127,11 @@ export const GridLayer = L.Layer.extend({
   },
 });
 
-export function drawColorbar(canvas, lo, hi) {
+export function drawColorbar(canvas) {
   const ctx = canvas.getContext("2d");
   const w = (canvas.width = 220), h = (canvas.height = 10);
   const g = ctx.createLinearGradient(0, 0, w, 0);
   MAGMA.forEach((c, i) => g.addColorStop(i / 255, c));
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
-  return [lo, hi];
 }

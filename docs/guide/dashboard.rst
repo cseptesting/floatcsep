@@ -22,6 +22,10 @@ These commands only read the stored results: they do not run models or tests, an
 
 The dashboard folder holds the front end and the experiment data: ``manifest.json`` (experiment, region, magnitudes, time windows, models and tests), ``grid.json``, ``catalog.json``, one header and one binary rate file per forecast in ``forecasts/``, the results in ``results/`` and the pyCSEP test figures in ``figures/``. Map tiles are loaded from the internet; everything else works offline.
 
+A forecast is stored as a JSON header and a deflate-compressed binary file. The binary holds the rate of every cell and magnitude bin as ``log10`` values quantized to ``uint8`` (cells x bins): ``0`` is no rate, and ``1`` to ``255`` map linearly onto ``[vmin, vmax]`` from the header. Rates more than 10 decades below the largest are stored as ``vmin``, so a step is at most 0.04 decades. The header also holds ``totals``, the expected number of events at or above each magnitude bin, which the manifest copies so pages compare models without loading their forecasts.
+
+The front end is plain JavaScript modules with no build step, in ``floatcsep/postprocess/web/static``: ``js/app.js`` routes ``#/experiment``, ``#/catalogs``, ``#/forecasts`` and ``#/results`` to ``js/pages/``, with Leaflet maps and ECharts charts.
+
 
 Options
 -------
@@ -37,6 +41,10 @@ Optional settings go under ``postprocess: dashboard:`` in the experiment configu
         logos:                       # footer logos, none by default
           - logos/gfz.png
           - {path: logos/csep.png, alt: CSEP, url: https://cseptesting.org}
+        summary: summary.json        # results over all windows, drawn above the per-window results
+        map_days: events             # forecasts only for windows with events, or a file of start dates
+        dist_points: 200             # quantiles kept of each simulated test distribution
+        incremental: true            # keep forecasts and results already exported and not older than their sources
 
 
 Links and embedding
