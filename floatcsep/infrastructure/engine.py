@@ -216,8 +216,10 @@ class TaskGraph:
             cpus: CPU budget. Defaults to the host CPU count.
             memory: Memory budget in bytes. Defaults to the host memory (0 = unlimited).
             estimate: ``estimate(task) -> (cpus, memory)``, called when the task is ready. It
-                returns None when it cannot tell yet (e.g. a model's first run): the task
-                then runs alone, and is estimated again next time.
+                returns None when it cannot tell yet (e.g. a model's first run): the task then
+                runs with its own :attr:`Task.cpus` and :attr:`Task.memory`, alongside other
+                tasks, but only one such task per model at a time, so that its next tasks are
+                estimated from it.
         """
         cpus = cpus or os.cpu_count() or 1
         memory = host_memory() if memory is None else memory
@@ -227,7 +229,7 @@ class TaskGraph:
             for d in deps:
                 dependents[d].append(k)
         ready = deque(k for k, n in indegree.items() if n == 0)
-        running, checked, needs, retried = {}, {}, {}, set()
+        running, checked, needs, retried, probing = {}, {}, {}, set(), set()
         used = [0.0, 0]
 
         log.info(f"[Engine] Running {self.ntasks} tasks in parallel (max_workers={max_workers})")
@@ -252,6 +254,8 @@ class TaskGraph:
             while progress and ready and len(running) < max_workers:
                 progress = False
                 for _ in range(len(ready)):
+                    if len(running) >= max_workers or used[0] >= cpus:
+                        break
                     key = ready.popleft()
                     task = self.tasks[key]
                     if self._skip(key):
@@ -265,20 +269,27 @@ class TaskGraph:
                         release(key)
                         progress = True
                         continue
+                    probe = None
+                    if key not in needs and task.model in probing:
+                        ready.append(key)
+                        continue
                     if key in needs:
                         c, mem = needs[key]
                     else:
                         est = estimate(task) if estimate else (task.cpus, task.memory)
-                        c, mem = est if est is not None else (cpus, 0)
-                        if est is not None:
-                            needs[key] = est
-                    if not fits(c, mem) or len(running) >= max_workers:
+                        if est is None:
+                            probe, (c, mem) = task.model, (task.cpus, task.memory)
+                        else:
+                            c, mem = needs[key] = est
+                    if not fits(c, mem):
                         ready.append(key)
                         continue
+                    if probe is not None:
+                        probing.add(probe)
                     used[0] += c
                     used[1] += mem
                     log.debug(f"[Engine] Submit {task} ({c:g} cpus, {mem / 2**20:.0f} MB)")
-                    running[ex.submit(timed, execute, task)] = (key, inputs, c, mem)
+                    running[ex.submit(timed, execute, task)] = (key, inputs, c, mem, probe)
                     progress = True
 
         own = pool is None
@@ -288,10 +299,11 @@ class TaskGraph:
             submit(pool)
             while running:
                 fut = next(as_completed(list(running)))
-                key, inputs, c, mem = running.pop(fut)
+                key, inputs, c, mem, probe = running.pop(fut)
                 task = self.tasks[key]
                 used[0] -= c
                 used[1] -= mem
+                probing.discard(probe)
                 try:
                     result = fut.result()
                 except Exception as e:

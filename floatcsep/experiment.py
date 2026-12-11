@@ -577,7 +577,8 @@ class Experiment:
         :meth:`Ledger.history`): the largest peak memory among runs with an input catalog of
         similar size (half to twice), or else the smallest among larger inputs, or else the
         largest peak scaled to this input, times 1.2; and the median CPU use. Without earlier
-        runs it returns None, so the run goes alone and is measured.
+        runs it returns None: the run goes with the model's declared needs (1 cpu), one at a
+        time per model, and is measured.
         """
         model = self.get_model(task.model) if task.kind == "forecast" else None
         if model is None or not getattr(model, "func", None):

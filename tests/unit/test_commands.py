@@ -1,3 +1,4 @@
+import contextlib
 import unittest
 from unittest.mock import patch, MagicMock
 import floatcsep.commands.main as main_module
@@ -5,12 +6,18 @@ import floatcsep.commands.main as main_module
 
 class TestMainModule(unittest.TestCase):
 
+    def setUp(self):
+        lock = patch("floatcsep.commands.main.run_lock", return_value=contextlib.nullcontext())
+        self.lock = lock.start()
+        self.addCleanup(lock.stop)
+
     @patch("floatcsep.commands.main.export_experiment")
     @patch("floatcsep.commands.main.Experiment")
     def test_export_takes_run_lock(self, mock_experiment, mock_export):
         import tempfile
         from floatcsep.infrastructure.ledger import run_lock
 
+        self.lock.side_effect = run_lock
         with tempfile.TemporaryDirectory() as tmp:
             mock_experiment.from_yml.return_value.registry.run_dir = tmp
             with run_lock(tmp):
