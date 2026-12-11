@@ -23,7 +23,7 @@ def test_encode_rates_roundtrip():
 def test_summary_shapes():
     cons = _summary({"name": "S", "observed_statistic": -3.0, "quantile": 0.2, "status": "normal",
                      "test_distribution": list(np.linspace(-5, 0, 100))}, "consistency")
-    assert cons["n_sim"] == 100 and len(cons["dist_q"]) == 7
+    assert cons["n_sim"] == 100 and len(cons["dist_q"]) == 7 and cons["dist_mean"] == -2.5
 
     ntest = _summary({"name": "N", "observed_statistic": 7, "quantile": [0.3, 0.8],
                       "test_distribution": ["poisson", 6.5]}, "consistency")

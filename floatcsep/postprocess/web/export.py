@@ -109,6 +109,7 @@ def _summary(rec, test_type):
         if arr.size:
             out["n_sim"] = int(arr.size)
             out["dist_q"] = _round(np.percentile(arr, [2.5, 5, 25, 50, 75, 95, 97.5]), 5)
+            out["dist_mean"] = round(float(arr.mean()), 5)
     return out
 
 

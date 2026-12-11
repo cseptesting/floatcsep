@@ -228,9 +228,14 @@ export async function render(root, ctx) {
   function drawTime() {
     if (!timeChart) return;
     const c = chrome(), k = state.k, k1 = state.k1;
+    // without an exported forecast, the expected number comes from the N-test of that window
     const expected = (mod, w) => {
       const t = mod.totals && mod.totals[w.id];
-      return t ? t[k] - (top() ? 0 : t[k1 + 1] || 0) : null;
+      if (t) return t[k] - (top() ? 0 : t[k1 + 1] || 0);
+      const rec = k === 0 && top() && ntest && ntest[`${mod.id}:${w.id}`];
+      if (!rec || rec.status === "not-valid") return null;
+      if (rec.dist && rec.dist.type === "poisson") return rec.dist.params[0];
+      return rec.dist_mean ?? (rec.dist_q ? rec.dist_q[3] : null);
     };
     const observed = windows.map((w, i) => {
       if (!catalog) return null;
@@ -250,7 +255,7 @@ export async function render(root, ctx) {
     const color = seriesColor(m.models.indexOf(mod));
     const series = m.models.map((x, i) => ({
       name: x.name, type: "line", symbol: "none", z: x.id === mod.id ? 5 : 3,
-      lineStyle: { width: x.id === mod.id ? 2.5 : 1.2, color: seriesColor(i), opacity: x.id === mod.id ? 1 : 0.6 },
+      lineStyle: { width: x.id === mod.id ? 2.5 : 1.2, color: seriesColor(i), opacity: x.id === mod.id ? 1 : 0.35 },
       itemStyle: { color: seriesColor(i) },
       data: windows.map((w) => pos(expected(x, w))),
     }));
