@@ -399,6 +399,12 @@ def floatcsep() -> None:
         help="Time up to which an incremental catalog is complete (e.g. the date of a reviewed"
         " release), instead of the time it is read",
     )
+    parser.add_argument(
+        "--test-latency",
+        dest="test_latency",
+        type=str,
+        help="Time a window waits after its end before it is tested (e.g. 7days)",
+    )
     parser.add_argument("-o", "--out", type=str, help="Dashboard folder (export/serve/fair)")
     parser.add_argument("-p", "--port", type=int, help="Port for `serve` (default 8765)")
     parser.add_argument(

@@ -62,6 +62,8 @@ class TestExperiment(TestCase):
         self.assertEqual(exp.catalog_repo.release, datetime(2021, 6, 1))
         self.assertIsNone(Experiment(**_time_config, **_region_config, catalog=_cat).concurrent_tasks)
         self.assertNotIn("concurrent_tasks", Experiment(**_time_config, **_region_config, catalog=_cat).as_dict())
+        exp = Experiment(**_time_config, **_region_config, catalog=_cat, test_latency="7days")
+        self.assertEqual(exp.test_latency.days, 7)
 
     def test_to_dict(self):
         time_config = {
@@ -379,6 +381,14 @@ class TestExperiment(TestCase):
         g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=dt.datetime(2020, 1, 1, 12))
         self.assertNotIn(("forecast", "a", w[1], None), g.tasks)
         self.assertIn(("input_catalog", None, w[1], None), g.pending)
+        # forecasts with the real-time coverage, tests a week after the window end
+        cov, lag = dt.datetime(2020, 1, 9, 12), dt.timedelta(days=7)
+        g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=cov, test_latency=lag)
+        self.assertIn(("forecast", "a", w[1], None), g.tasks)
+        self.assertIn(("evaluation", "a", w[0], "N"), g.tasks)
+        self.assertIn(("evaluation", "a", w[1], "N"), g.pending)
+        g = plan_tasks(w, [m], [t], MagicMock(), td=True, coverage=cov + dt.timedelta(days=1), test_latency=lag)
+        self.assertEqual(g.pending, [])
 
     def test_estimate(self):
         exp = Experiment.__new__(Experiment)
