@@ -5,6 +5,28 @@ import floatcsep.commands.main as main_module
 
 class TestMainModule(unittest.TestCase):
 
+    @patch("floatcsep.commands.main.export_experiment")
+    @patch("floatcsep.commands.main.Experiment")
+    def test_export_takes_run_lock(self, mock_experiment, mock_export):
+        import tempfile
+        from floatcsep.infrastructure.ledger import run_lock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mock_experiment.from_yml.return_value.registry.run_dir = tmp
+            with run_lock(tmp):
+                with self.assertRaises(RuntimeError):
+                    main_module.export(config="dummy_config")
+            mock_export.assert_not_called()
+            main_module.export(config="dummy_config")
+            mock_export.assert_called_once()
+
+    @patch("floatcsep.commands.main.Experiment")
+    def test_coverage_option(self, mock_experiment):
+        with patch("sys.argv", ["floatcsep", "stage", "cfg.yml", "--coverage", "2021-02-01"]):
+            with patch.object(main_module, "stage") as st:
+                main_module.floatcsep()
+        self.assertEqual(st.call_args.kwargs["coverage"], "2021-02-01")
+
     @patch("floatcsep.commands.main.Experiment")
     @patch("floatcsep.commands.main.plot_catalogs")
     @patch("floatcsep.commands.main.plot_forecasts")

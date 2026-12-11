@@ -115,16 +115,22 @@ def parse_bytes(value) -> int:
     return int(float(v))
 
 
-def task_seed(seed: int, key: Sequence) -> int:
+def task_seed(seed: int, key: Sequence, bits: int = 32) -> int:
     """
     Seed of one task, derived from a base seed and the task key, so every task gets its own
     stream of random numbers that does not depend on the order or the process the tasks run in.
 
+    Args:
+        seed: Base seed.
+        key: Task key.
+        bits: Size of the seed. Model seeds use 31 bits, so that they fit a signed 32-bit
+            integer (e.g. R's ``set.seed``); evaluation seeds keep 32 bits.
+
     Returns:
-        An integer in ``[0, 2**32)``, valid for ``numpy.random.seed`` and ``default_rng``.
+        An integer in ``[0, 2**bits)``, valid for ``numpy.random.seed`` and ``default_rng``.
     """
     blob = f"{seed}|" + "|".join("" if k is None else str(k) for k in key)
-    return int(hashlib.sha256(blob.encode()).hexdigest()[:8], 16)
+    return int(hashlib.sha256(blob.encode()).hexdigest()[:8], 16) % (1 << bits)
 
 
 def dir_hash(root: Union[str, Path], skip: Sequence[str] = ("input", "forecasts")) -> str:

@@ -18,6 +18,7 @@ from floatcsep.utils.helpers import read_time_cfg, read_region_cfg, read_input_c
 from floatcsep.utils.file_io import GriddedForecastParsers
 from floatcsep.infrastructure.registries import ModelFileRegistry
 from floatcsep.infrastructure.repositories import (
+    parse_coverage,
     CatalogForecastRepository,
     GriddedForecastRepository,
     ResultsRepository,
@@ -320,6 +321,41 @@ class TestCatalogRepository(unittest.TestCase):
                 again = CatalogRepository(registry)
                 again.set_main_catalog({"source": query, "mode": "incremental"}, {}, {})
                 self.assertEqual(again.catalog.get_number_of_events(), 2)
+
+
+    def test_catalog_release_coverage(self):
+        events = [(b"1", 0, 1.0, 1.0, 1.0, 4.0)]
+        dtype = CSEPCatalog.dtype
+
+        def query(catalog_id=None, **bounds):
+            return CSEPCatalog(data=numpy.array(events, dtype=dtype), catalog_id=catalog_id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = MagicMock()
+            registry.abs.side_effect = lambda *p: os.path.join(tmp, *[str(i) for i in p if i])
+            registry.rel.side_effect = lambda p: p
+            registry.run_dir = os.path.join(tmp, "results")
+            with patch.object(CatalogRepository, "query_bounds", return_value={}):
+                cfg = {"source": query, "mode": "incremental", "coverage": "2021-02-01"}
+                inc = CatalogRepository(registry)
+                inc.set_main_catalog(cfg, {}, {})
+                self.assertTrue(inc.update())
+                self.assertEqual(inc.coverage, datetime.datetime(2021, 2, 1))
+                self.assertFalse(inc.update())
+                # same events, later release: coverage advances
+                inc.release = parse_coverage(datetime.date(2021, 3, 1))
+                self.assertTrue(inc.update())
+                self.assertEqual(inc.coverage, datetime.datetime(2021, 3, 1))
+                inc.release = parse_coverage("2021-02-15T00:00:00Z")
+                with self.assertRaises(ValueError):
+                    inc.update()
+                inc.release = parse_coverage("2999-01-01")
+                with self.assertRaises(ValueError):
+                    inc.update()
+                again = CatalogRepository(registry)
+                again.set_main_catalog({"source": query, "mode": "incremental"}, {}, {})
+                self.assertEqual(again.coverage, datetime.datetime(2021, 3, 1))
+                self.assertEqual(len(again.snapshots()), 2)
 
 
 class TestCatalogFiltering(unittest.TestCase):

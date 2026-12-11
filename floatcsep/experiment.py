@@ -26,7 +26,7 @@ from floatcsep import schema
 from floatcsep.schema import check_experiment, check_entries
 from floatcsep.space import TestingSpace
 from floatcsep.infrastructure.registries import ExperimentRegistry
-from floatcsep.infrastructure.repositories import ResultsRepository, CatalogRepository
+from floatcsep.infrastructure.repositories import parse_coverage, ResultsRepository, CatalogRepository
 from floatcsep.utils.helpers import (
     NoAliasLoader,
     read_time_cfg,
@@ -236,6 +236,8 @@ class Experiment:
         self.catalog_repo.set_main_catalog(
             catalog, self.time_config, self.region_config, self.input_config, self.space
         )
+        if kwargs.get("coverage") is not None:
+            self.catalog_repo.release = parse_coverage(kwargs["coverage"])
 
         self.models = self.set_models(
             models or kwargs.get("model_config"), kwargs.get("order", None)
@@ -248,6 +250,7 @@ class Experiment:
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
         self.latency = pandas.Timedelta(kwargs.get("latency") or 0).to_pytimedelta()
+        self.concurrent_tasks = kwargs.get("concurrent_tasks", None)
         self.executor = kwargs.get("executor", "processes")
         if self.executor not in ("threads", "processes"):
             raise ValueError(f"executor must be 'threads' or 'processes', not '{self.executor}'")
@@ -860,7 +863,7 @@ def plan_tasks(
             if src and "seed" in fk:
                 base = fk["seed"] if isinstance(fk["seed"], int) else seed
                 if base is not None:
-                    kw["seed"] = task_seed(base, fc(m.name, w))
+                    kw["seed"] = task_seed(base, fc(m.name, w), bits=31)
                     spec = {**spec, "seed": kw["seed"]}
             res = getattr(m, "resources", None) or {}
             forecast = Task(

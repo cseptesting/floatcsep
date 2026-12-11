@@ -36,6 +36,10 @@ class TestSmallHelpers(unittest.TestCase):
         self.assertEqual(a, task_seed(23, ("forecast", "m", "w1", None)))
         self.assertNotEqual(a, task_seed(23, ("forecast", "m", "w2", None)))
         self.assertTrue(0 <= a < 2**32)
+        for w in range(50):
+            k = ("forecast", "m", f"w{w}", None)
+            self.assertTrue(0 <= task_seed(23, k, bits=31) < 2**31)
+            self.assertEqual(task_seed(23, k, bits=31), task_seed(23, k) % 2**31)
 
 
 if __name__ == "__main__":
