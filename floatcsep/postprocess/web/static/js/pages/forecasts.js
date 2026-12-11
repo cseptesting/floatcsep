@@ -10,7 +10,7 @@ async function loadForecast(m, modelId, winId) {
   if (!rel) return null;
   const raw = await getJSON(rel);
   if (!raw._q) {
-    raw._q = await getBytes(raw.data);
+    raw._q = await getBytes(raw.data, raw.enc);
     raw._lut = Float64Array.from({ length: 256 }, (_, q) => (q ? Math.pow(10, raw.vmin + ((q - 1) / 254) * (raw.vmax - raw.vmin)) : 0));
   }
   return { q: raw._q, lut: raw._lut, nm: raw.mags.length, vmin: raw.vmin, vmax: raw.vmax, mags: raw.mags, totals: raw.totals, n: raw.n_cells, grid: raw.grid };

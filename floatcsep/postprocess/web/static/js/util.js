@@ -141,9 +141,10 @@ export function poissonQuantiles(lambda, probs) {
 }
 
 // forecast decoding
-export async function getBytes(url) {
+export async function getBytes(url, enc) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${r.status} ${url}`);
+  if (enc === "deflate") return new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream("deflate"))).arrayBuffer());
   return new Uint8Array(await r.arrayBuffer());
 }
 
