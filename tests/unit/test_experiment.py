@@ -56,6 +56,13 @@ class TestExperiment(TestCase):
         exp_b = Experiment(time_config=_time_config, region_config=_region_config, catalog=_cat)
         self.assertEqualExperiment(exp_a, exp_b)
 
+    def test_concurrent_tasks_and_coverage(self):
+        exp = Experiment(**_time_config, **_region_config, catalog=_cat, concurrent_tasks=3, coverage="2021-06-01")
+        self.assertEqual(exp.concurrent_tasks, 3)
+        self.assertEqual(exp.catalog_repo.release, datetime(2021, 6, 1))
+        self.assertIsNone(Experiment(**_time_config, **_region_config, catalog=_cat).concurrent_tasks)
+        self.assertNotIn("concurrent_tasks", Experiment(**_time_config, **_region_config, catalog=_cat).as_dict())
+
     def test_to_dict(self):
         time_config = {
             "start_date": datetime(2020, 1, 1),
@@ -406,6 +413,8 @@ class TestExperiment(TestCase):
         g = plan_tasks(["w1", "w2"], [m], [t], MagicMock(), seed=23)
         seeds = [g.tasks[k].kwargs["seed"] for k in g.tasks if k[0] in ("forecast", "evaluation")]
         self.assertEqual(len(set(seeds)), 4)
+        fs = [g.tasks[k].kwargs["seed"] for k in g.tasks if k[0] == "forecast"]
+        self.assertTrue(all(0 <= x < 2**31 for x in fs))
         self.assertEqual(g.tasks[("forecast", "a", "w1", None)].spec["seed"], seeds[0])
         g2 = plan_tasks(["w1", "w2"], [m], [t], MagicMock(), seed=23)
         self.assertEqual(seeds, [g2.tasks[k].kwargs["seed"] for k in g2.tasks if "seed" in g2.tasks[k].kwargs])

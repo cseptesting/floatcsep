@@ -159,9 +159,10 @@ def view(config: str, out: str = None, port: int = 8765, no_browser: bool = Fals
     """
     log.info(f"floatCSEP v{__version__} | View")
     exp = Experiment.from_yml(config_yml=config, **kwargs)
-    exp.stage_models(build=False)
-    exp.set_tree()
-    folder = export_experiment(exp, out_dir=out)
+    with run_lock(exp.registry.run_dir):
+        exp.stage_models(build=False)
+        exp.set_tree()
+        folder = export_experiment(exp, out_dir=out)
     serve_dashboard(folder, port=port, open_browser=not no_browser)
 
 
@@ -186,9 +187,10 @@ def export(config: str, out: str = None, **kwargs) -> None:
     kwargs.pop("port", None)
     kwargs.pop("no_browser", None)
     exp = Experiment.from_yml(config_yml=config, **kwargs)
-    exp.stage_models(build=False)
-    exp.set_tree()
-    export_experiment(exp, out_dir=out)
+    with run_lock(exp.registry.run_dir):
+        exp.stage_models(build=False)
+        exp.set_tree()
+        export_experiment(exp, out_dir=out)
     log.info("Finalized")
 
 
@@ -390,6 +392,12 @@ def floatcsep() -> None:
         "--rerun-stale",
         action="store_true",
         help="Rerun tasks whose inputs changed since they ran (see `floatcsep status`)",
+    )
+    parser.add_argument(
+        "--coverage",
+        type=str,
+        help="Time up to which an incremental catalog is complete (e.g. the date of a reviewed"
+        " release), instead of the time it is read",
     )
     parser.add_argument("-o", "--out", type=str, help="Dashboard folder (export/serve/fair)")
     parser.add_argument("-p", "--port", type=int, help="Port for `serve` (default 8765)")

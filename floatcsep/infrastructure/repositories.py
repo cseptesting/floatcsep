@@ -40,6 +40,30 @@ if TYPE_CHECKING:
     from floatcsep.model import Model
 
 
+FMT = "%Y%m%dT%H%M%S"
+
+
+def parse_coverage(value) -> Optional[datetime.datetime]:
+    """Coverage date of a catalog release (date, datetime or ISO string) as naive UTC."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        value = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    elif not isinstance(value, datetime.datetime):
+        value = datetime.datetime.combine(value, datetime.time())
+    if value.tzinfo is not None:
+        value = value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def snapshot_times(path) -> tuple:
+    """Time a snapshot was taken and the time it covers up to, from its file name."""
+    parts = Path(path).stem.split("_")
+    taken = datetime.datetime.strptime(parts[1], FMT)
+    cov = datetime.datetime.strptime(parts[2][1:], FMT) if len(parts) > 2 else taken
+    return taken, cov
+
+
 class CatalogRepository:
     """
     The class handles the main and sub-catalogs from the experiment. It is responsible for
@@ -165,11 +189,14 @@ class CatalogRepository:
         * ``mode: incremental``: each run reads the source again (query or file) and, if its
           content changed, keeps it as a new snapshot in ``<run_dir>/catalogs``. The latest
           snapshot is the experiment catalog, and it covers up to the time it was taken (see
-          :meth:`update` and :attr:`coverage`).
+          :meth:`update` and :attr:`coverage`), or up to the ``coverage`` given with the
+          source (e.g. the date up to which a reviewed catalog release is complete).
         """
         self.mode = "fixed"
+        self.release = None
         if isinstance(cat, dict):
             self.mode = cat.get("mode", "fixed")
+            self.release = parse_coverage(cat.get("coverage"))
             cat = cat.get("source")
         if self.mode not in ("fixed", "incremental"):
             raise ValueError(f"catalog mode must be 'fixed' or 'incremental', not {self.mode}")
@@ -212,8 +239,7 @@ class CatalogRepository:
         """
         if self.mode != "incremental" or self.snapshot is None:
             return None
-        stamp = Path(self.snapshot).stem.split("_")[1]
-        return datetime.datetime.strptime(stamp, "%Y%m%dT%H%M%S")
+        return snapshot_times(self.snapshot)[1]
 
     def fetch(self) -> CSEPCatalog:
         if self.query:
@@ -227,7 +253,9 @@ class CatalogRepository:
     def update(self) -> bool:
         """
         Reads the source of an incremental catalog again and keeps it as a new snapshot if its
-        events differ from the latest one. Does nothing for a fixed catalog.
+        events differ from the latest one, or if its declared coverage (``release``) advanced.
+        Does nothing for a fixed catalog. A snapshot is named ``catalog_<taken>.json``, or
+        ``catalog_<taken>_c<coverage>.json`` when the coverage is declared.
 
         Returns:
             Whether a new snapshot was taken.
@@ -235,13 +263,25 @@ class CatalogRepository:
         if self.mode != "incremental" or self.source is None:
             return False
         cat = self.fetch()
+        cov = self.release
         if self.snapshot is not None:
+            last_cov = snapshot_times(self.snapshot)[1]
+            if cov is not None and cov < last_cov:
+                raise ValueError(
+                    f"Catalog coverage {cov} is earlier than that of the last snapshot"
+                    f" ({last_cov}); a release cannot go back in time"
+                )
             last = CatalogParser.json(self.snapshot)
-            if last.data.dtype == cat.data.dtype and last.data.tobytes() == cat.data.tobytes():
+            same = last.data.dtype == cat.data.dtype and last.data.tobytes() == cat.data.tobytes()
+            if same and (cov is None or cov == last_cov):
                 log.info("No new catalog: the source has not changed since the last snapshot")
                 return False
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S")
-        snap = Path(self.registry.run_dir, "catalogs", f"catalog_{stamp}.json")
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        if cov is not None and cov > now:
+            raise ValueError(f"Catalog coverage {cov} is in the future")
+        stamp = now.strftime(FMT)
+        name = f"catalog_{stamp}.json" if cov is None else f"catalog_{stamp}_c{cov.strftime(FMT)}.json"
+        snap = Path(self.registry.run_dir, "catalogs", name)
         snap.parent.mkdir(parents=True, exist_ok=True)
         CatalogSerializer.json(catalog=cat, filename=snap)
         self.snapshot, self.cat_path, self._catalog = snap, self.registry.rel(snap), cat
