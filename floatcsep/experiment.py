@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import threading
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
 from concurrent.futures import ProcessPoolExecutor
 from logging.handlers import QueueHandler, QueueListener
@@ -386,11 +387,15 @@ class Experiment:
                 environment build), to read the outputs of a previous run.
         """
         log.info("Staging models" if build else "Reading models")
+        # inputs of an incremental experiment are made once, so they are kept per window and not in tmp
+        inc = self.catalog_repo.mode == "incremental"
+        mode = "parallel" if inc else self.run_mode
+        stage_dir = self.run_dir if inc and self.stage_dir == "tmp" else self.stage_dir
         for i in self.models:
             i.stage(
                 self.time_windows,
-                run_mode=self.run_mode,
-                stage_dir=self.stage_dir,
+                run_mode=mode,
+                stage_dir=stage_dir,
                 run_id=self.run_id,
                 build=build,
             )
@@ -948,8 +953,12 @@ _worker = {}
 def init_worker(kwargs: dict, queue) -> None:
     """
     Loads the experiment once in a worker process of a process pool. The worker logs to the
-    parent through ``queue``, and only errors while the experiment is loaded.
+    parent through ``queue``, and only errors while the experiment is loaded. It exits when the
+    parent process dies, so a killed run leaves no idle workers.
     """
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
     log.handlers = [QueueHandler(queue)]
     log.propagate = False
     log.setLevel(logging.ERROR)

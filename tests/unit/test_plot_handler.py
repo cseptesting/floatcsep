@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 import floatcsep.postprocess.plot_handler as plot_handler
@@ -29,6 +31,34 @@ class TestPlotHandler(unittest.TestCase):
 
         mock_timewindow2str.assert_called_once_with(mock_experiment.time_windows)
         mock_plot_func.assert_called_once_with([result], plot_args=mock_test.plot_args[0])
+
+    @patch("matplotlib.pyplot.savefig")
+    @patch("floatcsep.postprocess.plot_handler.timewindow2str")
+    def test_plot_results_skips_untested(self, mock_timewindow2str, mock_savefig):
+        with tempfile.TemporaryDirectory() as tmp:
+            done = os.path.join(tmp, "a.json")
+            open(done, "w").close()
+            exp = MagicMock()
+            m_a, m_b = MagicMock(), MagicMock()
+            m_a.name, m_b.name = "a", "b"
+            exp.models = [m_a, m_b]
+            exp.registry.get_result_key = lambda w, t, m: os.path.join(tmp, f"{m}.json")
+            func = MagicMock()
+            test = MagicMock(type="consistency", plot_func=[func], plot_modes=["aggregate"])
+            test.plot_args, test.plot_kwargs = [{}], [{}]
+            test.read_results = MagicMock(return_value=[MagicMock(status="normal")])
+            exp.tests = [test]
+            mock_timewindow2str.return_value = ["w1"]
+
+            plot_handler.plot_results(exp)
+            test.read_results.assert_called_once_with("w1", [m_a])
+
+            os.remove(done)
+            test.read_results.reset_mock()
+            test.read_results.return_value = []
+            func.reset_mock()
+            plot_handler.plot_results(exp)
+            func.assert_not_called()
 
     @patch("matplotlib.pyplot.close")
     @patch("floatcsep.postprocess.plot_handler.parse_plot_config")

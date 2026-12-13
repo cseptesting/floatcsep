@@ -421,6 +421,24 @@ class TestExperiment(TestCase):
         self.assertNotEqual(a.run_id, b.run_id)
         self.assertEqual(a.run_id, Experiment(name="exp a", run_dir="results_a", **cfg).run_id)
 
+    def test_stage_models_incremental_inputs_per_window(self):
+        exp = Experiment(
+            **_time_config, **_region_config, catalog={"source": _cat, "mode": "incremental"}
+        )
+        model = MagicMock()
+        exp.models = [model]
+        with patch.object(exp.registry, "add_model_registry"):
+            exp.stage_models(build=False)
+        self.assertEqual(model.stage.call_args.kwargs["run_mode"], "parallel")
+        exp.stage_dir = "tmp"
+        with patch.object(exp.registry, "add_model_registry"):
+            exp.stage_models(build=False)
+        self.assertEqual(model.stage.call_args.kwargs["stage_dir"], exp.run_dir)
+        exp.catalog_repo.mode = "fixed"
+        with patch.object(exp.registry, "add_model_registry"):
+            exp.stage_models(build=False)
+        self.assertEqual(model.stage.call_args.kwargs["run_mode"], "sequential")
+
     def test_execute_input_catalog_only_td_models(self):
         td = MagicMock(spec=TimeDependentModel)
         ti = MagicMock(spec=TimeIndependentModel)

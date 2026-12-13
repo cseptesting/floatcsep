@@ -1,5 +1,6 @@
 import logging
 import queue
+import threading
 import unittest
 from unittest.mock import patch, MagicMock, PropertyMock
 from floatcsep.experiment import Experiment, init_worker, _worker
@@ -118,3 +119,21 @@ class TestExperimentEngineInterface(unittest.TestCase):
             _worker.clear()
         self.assertEqual([q.get_nowait().getMessage()], ["Running model"])
         self.assertTrue(q.empty())
+
+    def test_worker_exits_with_parent(self):
+        log = logging.getLogger("floatLogger")
+        handlers, level, propagate = log.handlers[:], log.level, log.propagate
+        parent = MagicMock()
+        try:
+            with patch("floatcsep.experiment.Experiment", return_value=MagicMock(models=[])), \
+                    patch("multiprocessing.parent_process", return_value=parent), \
+                    patch("os._exit") as mock_exit:
+                init_worker({}, queue.Queue())
+                for t in threading.enumerate():
+                    if t is not threading.current_thread() and t.daemon:
+                        t.join(1)
+        finally:
+            log.handlers, log.level, log.propagate = handlers, level, propagate
+            _worker.clear()
+        parent.join.assert_called_once()
+        mock_exit.assert_called_once_with(1)
