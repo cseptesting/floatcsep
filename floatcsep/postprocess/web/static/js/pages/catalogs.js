@@ -3,7 +3,7 @@ import {
 } from "../util.js";
 import { makeChart, disposeChart, chartNode, chrome, axis, windowPicker } from "../charts.js";
 
-let map = null, charts = [], picker = null;
+let map = null, charts = [], picker = null, setWin = null;
 
 const LABEL = { input: "Input", testing: "Testing" };
 
@@ -54,7 +54,7 @@ export async function render(root, ctx) {
   const win = windows.find((w) => w.id === (p.win || ctx.win));
   const state = {
     kind: ["both", "input", "testing"].includes(p.kind) && (cats.input || p.kind === "testing") ? p.kind
-      : cats.input ? "both" : "testing",
+      : cats.input && !document.documentElement.hasAttribute("data-timebar") ? "both" : "testing",
     win: win && p.win ? win.i : null,
     mag: [magLo, magHi],
   };
@@ -124,12 +124,23 @@ export async function render(root, ctx) {
   function drawMap(sel) {
     markers.clearLayers();
     marker.clear();
+    if (state.win !== null && kinds().includes("testing")) {
+      const c = cats.testing, canvas = L.canvas({ padding: 0.3 });
+      for (let i = 0; i < c.n; i++) {
+        if (c.w[i].includes(state.win)) continue;
+        markers.addLayer(L.circleMarker([c.lat[i], c.lon[i]], {
+          renderer: canvas, interactive: false, radius: radius(c.mag[i]), color: css("--ink-2"), weight: 0.8, opacity: 0.8,
+          fillColor: color("testing"), fillOpacity: 0.5,
+        }));
+      }
+    }
     for (const k of kinds()) {
       const c = cats[k], canvas = L.canvas({ padding: 0.3 }), testing = k === "testing";
       const items = sel.filter((x) => x.k === k).sort((a, b) => c.mag[a.i] - c.mag[b.i]);
       for (const { i } of items) {
         const mk = L.circleMarker([c.lat[i], c.lon[i]], {
-          renderer: canvas, radius: radius(c.mag[i]), color: css("--surface"), weight: testing ? 1 : 0.6,
+          renderer: canvas, radius: radius(c.mag[i]) + (testing && state.win !== null ? 1 : 0),
+          color: testing && state.win !== null ? css("--bad") : css("--surface"), weight: testing ? (state.win !== null ? 2.5 : 1) : 0.6,
           fillColor: color(k), fillOpacity: testing ? 0.92 : 0.7,
         });
         const wins = testing ? `<br>Window ${c.w[i].map((x) => x + 1).join(", ")}` : "";
@@ -140,8 +151,13 @@ export async function render(root, ctx) {
       }
     }
     const ticks = [magLo, (magLo + magHi) / 2, magHi].map((v) => +v.toFixed(1));
+    const dot = (bg, border, opacity = 1) => el("i", { class: "swatch dot", style: { background: bg, border, opacity } });
+    const one = state.win !== null && kinds().includes("testing");
     legend.replaceChildren(
-      ...kinds().slice().reverse().map((k) => el("span", {}, swatch(color(k), "dot"), `${LABEL[k]} catalog`)),
+      ...kinds().slice().reverse().map((k) => el("span", {}, one && k === "testing"
+        ? [dot(color(k), `2px solid ${css("--bad")}`), "Testing catalog, this window"]
+        : [swatch(color(k), "dot"), `${LABEL[k]} catalog`])),
+      one ? el("span", {}, dot(color("testing"), `1px solid ${css("--ink-2")}`, 0.5), "Testing catalog, other windows") : null,
       el("span", {}, ticks.map((t) => el("i", {
         class: "swatch dot",
         style: { width: `${2 * radius(t)}px`, height: `${2 * radius(t)}px`, background: "none", border: `1px solid ${css("--ink-2")}` },
@@ -194,12 +210,17 @@ export async function render(root, ctx) {
     }, true);
 
     if (!per) return;
-    const counts = (k) => windows.map((win) => {
+    const counts = (k) => {
       const c = cats[k];
-      let n = 0;
-      for (let i = 0; i < c.n; i++) if (k === "testing" ? c.w[i].includes(win.i) : c.t[i] < win.s) n++;
-      return n;
-    });
+      if (k === "testing") {
+        const n = windows.map(() => 0);
+        for (let i = 0; i < c.n; i++) for (const w of c.w[i]) n[w]++;
+        return n;
+      }
+      const t = Array.from(c.t).sort((x, y) => x - y);
+      let j = 0;
+      return windows.map((win) => { while (j < t.length && t[j] < win.s) j++; return j; });
+    };
     const many = windows.length > 30, log = ks.length > 1;
     per.setOption({
       ...c,
@@ -213,7 +234,7 @@ export async function render(root, ctx) {
         type: "category", ...axis(),
         data: windows.map((x) => (many ? x.end.slice(0, 10) : x.label)),
         axisLabel: {
-          ...axis().axisLabel, interval: many ? Math.ceil(windows.length / 12) : 0, rotate: !many && windows.length > 6 ? 30 : 0,
+          ...axis().axisLabel, interval: many ? Math.ceil(windows.length / 8) : 0, hideOverlap: true, rotate: !many && windows.length > 6 ? 30 : 0,
         },
       },
       yAxis: { type: log ? "log" : "value", minInterval: 1, min: log ? 1 : 0, ...axis() },
@@ -265,6 +286,12 @@ export async function render(root, ctx) {
     ].filter(Boolean));
   }
 
+  setWin = (id) => {
+    state.win = windows.findIndex((w) => w.id === id);
+    winSel.set(id);
+    update();
+  };
+
   function update() {
     if (state.win !== null) ctx.win = windows[state.win].id;
     keep("catalogs", { kind: state.kind, ...(state.win !== null ? { win: windows[state.win].id } : {}) });
@@ -279,7 +306,12 @@ export async function render(root, ctx) {
   update();
 }
 
+export function pick(win) {
+  if (setWin) setWin(win);
+}
+
 export function destroy() {
+  setWin = null;
   if (map) { map.remove(); map = null; }
   if (picker) disposeChart(picker.chart);
   charts.forEach(disposeChart);

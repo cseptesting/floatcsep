@@ -193,6 +193,17 @@ export function poissonQuantiles(lambda, probs) {
   return out;
 }
 
+// forecast number of events from a number test record: mean and 95% range, null if not valid
+export function forecastNumber(rec) {
+  if (!rec || rec.status === "not-valid") return null;
+  if (rec.dist && rec.dist.type === "poisson") {
+    const lam = rec.dist.params[0], [lo, hi] = poissonQuantiles(lam, [0.025, 0.975]);
+    return { mean: lam, lo, hi };
+  }
+  if (!rec.dist_q) return null;
+  return { mean: rec.dist_mean ?? rec.dist_q[3], lo: rec.dist_q[0], hi: rec.dist_q[6] };
+}
+
 export function downloadCSV(name, header, rows) {
   const esc = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v);
   const text = [header, ...rows].map((r) => r.map(esc).join(",")).join("\n");
@@ -204,7 +215,9 @@ export function downloadCSV(name, header, rows) {
 
 // page state in the url, so a view can be linked
 export function keep(page, params) {
+  if (((location.hash.replace(/^#\/?/, "") || "experiment").split("?")[0]) !== page) return;
   history.replaceState(null, "", `#/${page}?${new URLSearchParams(params)}`);
+  window.dispatchEvent(new CustomEvent("fc-keep", { detail: params }));
 }
 
 export function debounce(fn, ms = 80) {

@@ -112,6 +112,7 @@ export const GridLayer = L.Layer.extend({
     const fixed = this.options.fill ? L.DomUtil.create("canvas").getContext("2d") : null;
     let fc = null;
     if (fixed) { fixed.fillStyle = this.options.fill; fixed.fillRect(0, 0, 1, 1); fc = fixed.getImageData(0, 0, 1, 1).data; }
+    if (!W || !H) return;
     const img = ctx.createImageData(W, H), out = img.data, span = this._hi - this._lo;
     for (let k = 0; k < px.length; k++) {
       const v = px[k];

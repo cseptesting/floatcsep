@@ -37,7 +37,7 @@ export async function summary(root, m, charts) {
     const tableWrap = el("div", { class: "table-scroll" });
     add("Summary Table", tableWrap, { flush: true, sub: `Totals at ${sm.days[sm.days.length - 1]} [nats]` }, false);
     const cols = [["ll", "LL"], ["ig_ll", "IG"], ["ig_ll_n", "IG number"], ["ig_ll_s", "IG spatial"], ["ig_ll_m", "IG magnitude"]];
-    return function draw() {
+    function draw() {
       const key = st.kind + st.part, c = chrome();
       chart.setOption({
         ...c,
@@ -57,7 +57,8 @@ export async function summary(root, m, charts) {
         el("thead", {}, el("tr", {}, el("th", {}, "Model"), cols.map(([, h]) => el("th", { class: "num" }, h)))),
         el("tbody", {}, rows.map((n) => el("tr", {}, el("td", {}, n),
           cols.map(([k]) => el("td", { class: "num" }, fmt.num(sm.final[n][k], 1))))))));
-    };
+    }
+    return draw;
   }
 
   // N-test over all windows, cumulative or per year: observed against the forecast 95% interval of the total

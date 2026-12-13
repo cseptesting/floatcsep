@@ -5,7 +5,7 @@ import {
 import { makeChart, disposeChart, chartNode, chrome, axis, windowPicker } from "../charts.js";
 import { summary } from "./summary.js";
 
-let charts = [], picker = null, page = null;
+let charts = [], picker = null, page = null, setWin = null;
 
 // test descriptions, from the pyCSEP documentation and the floatCSEP functions
 const ABOUT = {
@@ -73,7 +73,7 @@ const QUANTILE = {
 // tail where a consistency test rejects: both for the N and MLL tests, the upper one for the catalog magnitude
 // tests built on square differences (Savran et al. 2020, Serafini et al. 2026), the lower one otherwise.
 // pyCSEP gives catalog tests both δ1 = P(X >= obs) and δ2 = P(X <= obs).
-function sideOf(t) {
+export function sideOf(t) {
   const f = (t && t.func) || "";
   if (/\.(number_test|MLL_magnitude_test)$/.test(f)) return "two";
   if (/catalog_evaluations\.(magnitude_test|resampled_magnitude_test)$/.test(f)) return "upper";
@@ -88,7 +88,7 @@ function score(rec, side) {
 }
 
 // consistent or not at level alpha, null when undecided
-function verdict(rec, alpha, side) {
+export function verdict(rec, alpha, side) {
   const q = score(rec, side);
   if (Array.isArray(q)) {
     const v = q.filter((x) => x !== null);
@@ -143,6 +143,7 @@ export async function render(root, ctx) {
 
   charts = [];
   let summaryDraw = null;
+  const n0 = root.children.length;
   if (m.summary) {
     try {
       summaryDraw = await summary(root, m, charts);
@@ -165,7 +166,8 @@ export async function render(root, ctx) {
     test: tests.some((t) => t.id === p.test) ? p.test : tests[0].id,
     win: wIdx[win] !== undefined ? win : windows[windows.length - 1].id,
     view: ["window", "time"].includes(p.view) ? p.view : p.win || !td ? "window" : "time",
-    alpha: 0.05, figure: false, pick: null, cum: disjoint, days: "event",
+    alpha: 0.05, figure: false, pick: models.some((x) => x.id === p.model) ? p.model : null, cum: disjoint, days: "event",
+    sub: ["overview", "number", "tests"].includes(p.sub) ? p.sub : p.test || p.view ? "tests" : "overview",
   };
   const testOf = () => tests.find((t) => t.id === state.test);
   const refs = (t) => [].concat(t.ref_model || []);
@@ -223,6 +225,26 @@ export async function render(root, ctx) {
   const [sub, detailSub] = [mainPanel, detailPanel].map((x) => x.querySelector(".panel-head").appendChild(el("span", { class: "sub" })));
   root.append(el("div", { class: "span-8 stack" }, mainPanel, detailPanel, figPanel));
 
+  // summary blocks and the test explorer as sub-pages, so each fits on a screen
+  const kids = [...root.children].slice(n0);
+  const nSum = kids.length - 2;
+  if (nSum > 0) {
+    const groups = { overview: kids.slice(0, Math.min(2, nSum)), number: kids.slice(2, nSum), tests: kids.slice(nSum) };
+    const labels = [["overview", "Overview"], ["number", "Number and calibration"], ["tests", "Tests by window"]]
+      .filter(([k]) => groups[k].length);
+    const links = labels.map(([k, label]) => el("a", { href: "#", "data-k": k, onclick: (e) => { e.preventDefault(); show(k); } }, label));
+    const nav = el("nav", { class: "subnav", "aria-label": "Results views" }, links);
+    root.insertBefore(nav, kids[0]);
+    function show(k) {
+      state.sub = k;
+      for (const [g, els] of Object.entries(groups)) els.forEach((x) => { x.hidden = g !== k; });
+      links.forEach((a) => a.classList.toggle("on", a.dataset.k === k));
+      charts.forEach((c) => c.resize());
+      keepState();
+    }
+    requestAnimationFrame(() => show(state.sub));
+  }
+
   const main = makeChart(mainNode), detail = makeChart(detailNode);
   charts.push(main, detail);
   const status = (ok, text) => el("span", { class: "status " + (ok === null ? "na" : ok ? "pass" : "fail") },
@@ -244,7 +266,7 @@ export async function render(root, ctx) {
   function table(header, rows, keys) {
     const tr = (r, i) => el("tr", {
       class: keys ? "clickable" + (keys[i] === state.pick ? " selected" : "") : null,
-      onclick: keys ? () => { state.pick = keys[i]; detailDraw(); table(header, rows, keys); } : null,
+      onclick: keys ? () => { state.pick = keys[i]; detailDraw(); table(header, rows, keys); keepState(); } : null,
     }, r.map((v, j) => el("td", { class: j && typeof v === "string" && /^[-–\d]/.test(v) ? "num" : null }, v)));
     tableWrap.replaceChildren(el("table", { class: "data" },
       el("thead", {}, el("tr", {}, header.map((h, j) => el("th", { class: j ? "num" : null }, h)))),
@@ -285,7 +307,7 @@ export async function render(root, ctx) {
     legendItems([swatch(good, "dot"), "Consistent"], [swatch(bad, "dot"), "Inconsistent"], [swatch(ink2), "50% interval"],
       [swatch(ink2, "line"), `${level()} interval${tail}`]);
     main.off("click");
-    main.on("click", (q) => { state.pick = rows[at(q)] && rows[at(q)].model; detailDraw(); });
+    main.on("click", (q) => { state.pick = rows[at(q)] && rows[at(q)].model; detailDraw(); keepState(); });
     if (!rows.some((r) => r.model === state.pick)) state.pick = rows.length ? rows[0].model : null;
     table(["Model", "Statistic", el("span", { title: QUANTILE[side] }, "Quantile ⓘ"), "Result"],
       rows.map((r, i) => [modelLink(r.model), fmt.num(r.observed_statistic, 2), quantile(r, side), status(ok[i])]),
@@ -616,9 +638,20 @@ export async function render(root, ctx) {
     ].filter(Boolean));
   }
 
+  function keepState() {
+    keep("results", { sub: state.sub, test: state.test, win: state.win, view: state.view, ...(state.pick ? { model: state.pick } : {}) });
+  }
+
+  setWin = (win, model) => {
+    state.win = win;
+    if (model) state.pick = model;
+    picker.set(win);
+    update();
+  };
+
   function update() {
     ctx.win = state.win;
-    keep("results", { test: state.test, win: state.win, view: state.view });
+    keepState();
     const t = testOf(), overTime = ["sequential", "sequential_comparative", "overview"].includes(t.type);
     const time = state.view === "time" && windows.length > 1;
     definition(t);
@@ -643,7 +676,12 @@ export async function render(root, ctx) {
   update();
 }
 
+export function pick(win, model) {
+  if (setWin) setWin(win, model);
+}
+
 export function destroy() {
+  setWin = null;
   charts.forEach(disposeChart);
   if (picker) disposeChart(picker.chart);
   charts = [];
