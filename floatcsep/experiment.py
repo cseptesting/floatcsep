@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import threading
 from os.path import join, abspath, relpath, dirname, isfile, split, exists
 from concurrent.futures import ProcessPoolExecutor
 from logging.handlers import QueueHandler, QueueListener
@@ -950,8 +951,12 @@ _worker = {}
 def init_worker(kwargs: dict, queue) -> None:
     """
     Loads the experiment once in a worker process of a process pool. The worker logs to the
-    parent through ``queue``, and only errors while the experiment is loaded.
+    parent through ``queue``, and only errors while the experiment is loaded. It exits when the
+    parent process dies, so a killed run leaves no idle workers.
     """
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        threading.Thread(target=lambda: (parent.join(), os._exit(1)), daemon=True).start()
     log.handlers = [QueueHandler(queue)]
     log.propagate = False
     log.setLevel(logging.ERROR)
