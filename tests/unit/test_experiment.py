@@ -65,6 +65,16 @@ class TestExperiment(TestCase):
         exp = Experiment(**_time_config, **_region_config, catalog=_cat, test_latency="7days")
         self.assertEqual(exp.test_latency.days, 7)
 
+    def test_from_yml_command_line_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp, "c.yml")
+            cfg.write_text("time_config: {start_date: 2021-01-01, end_date: 2022-01-01}\n"
+                           "test_latency: 7days\nseed: 3\n")
+            with patch.object(Experiment, "__init__", return_value=None) as init:
+                Experiment.from_yml(str(cfg), test_latency="2days", seed=None, coverage=None)
+            kw = init.call_args.kwargs
+            self.assertEqual((kw["test_latency"], kw["seed"], kw["coverage"]), ("2days", 3, None))
+
     def test_to_dict(self):
         time_config = {
             "start_date": datetime(2020, 1, 1),

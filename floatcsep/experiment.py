@@ -759,6 +759,11 @@ class Experiment:
             if "logging" in _dict:
                 kwargs.pop("logging")
 
+        # options given both in the file and the command line: the command line wins, if set
+        for k in [k for k in kwargs if k in _dict]:
+            v = kwargs.pop(k)
+            if v is not None:
+                _dict[k] = v
         return cls(**_dict, **kwargs)
 
 
