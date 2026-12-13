@@ -430,6 +430,10 @@ class TestExperiment(TestCase):
         with patch.object(exp.registry, "add_model_registry"):
             exp.stage_models(build=False)
         self.assertEqual(model.stage.call_args.kwargs["run_mode"], "parallel")
+        exp.stage_dir = "tmp"
+        with patch.object(exp.registry, "add_model_registry"):
+            exp.stage_models(build=False)
+        self.assertEqual(model.stage.call_args.kwargs["stage_dir"], exp.run_dir)
         exp.catalog_repo.mode = "fixed"
         with patch.object(exp.registry, "add_model_registry"):
             exp.stage_models(build=False)
