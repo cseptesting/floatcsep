@@ -386,10 +386,12 @@ class Experiment:
                 environment build), to read the outputs of a previous run.
         """
         log.info("Staging models" if build else "Reading models")
+        # inputs of an incremental experiment are kept per window, as they are made only once
+        mode = "parallel" if self.catalog_repo.mode == "incremental" else self.run_mode
         for i in self.models:
             i.stage(
                 self.time_windows,
-                run_mode=self.run_mode,
+                run_mode=mode,
                 stage_dir=self.stage_dir,
                 run_id=self.run_id,
                 build=build,
