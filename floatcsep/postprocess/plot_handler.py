@@ -1,6 +1,7 @@
 import importlib.util
 import logging
 import os
+from os.path import isfile
 from typing import TYPE_CHECKING, Union
 
 from cartopy import crs as ccrs
@@ -32,6 +33,9 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
     models = experiment.models
     registry = experiment.registry
 
+    def done(w, t):
+        return [m for m in models if isfile(registry.get_result_key(w, t.name, m.name))]
+
     for test in experiment.tests:
         log.info("Plotting results for test '%s'", test.name)
         for func, fargs, fkwargs, mode in zip(
@@ -45,9 +49,10 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
                 "comparative",
             ]:
                 for time_str in time_windows:
+                    ms = done(time_str, test)
                     pairs = [
                         (r, m)
-                        for r, m in zip(test.read_results(time_str, models), models)
+                        for r, m in zip(test.read_results(time_str, ms), ms)
                         if r.status != "not_applicable"
                     ]
                     if not pairs:
@@ -84,7 +89,7 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
                 time_key = time_windows[-1]
                 results = [
                     r
-                    for r in test.read_results(time_key, models)
+                    for r in test.read_results(time_key, done(time_key, test))
                     if r.status != "not_applicable"
                 ]
                 if not results:
@@ -154,12 +159,17 @@ def plot_forecasts(experiment: "Experiment") -> None:
 
     for model in experiment.models:
         for window in time_windows:
+            if model.registry.get_forecast_key(window) and not isfile(
+                model.registry.get_forecast_key(window)
+            ):
+                continue
             forecast = model.get_forecast(window, region=experiment.region)
             ax = forecast.plot(plot_args=plot_forecast_config,
                            plot_region=plot_forecast_config.get("plot_region", True)
                           )
 
-            if plot_forecast_config.get("catalog"):
+            test_cat = experiment.registry.get_test_catalog_key(window)
+            if plot_forecast_config.get("catalog") and isfile(test_cat):
                 cat_args = plot_forecast_config.get("catalog", {})
                 if cat_args is True:
                     cat_args = {}
