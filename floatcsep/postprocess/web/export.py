@@ -419,7 +419,14 @@ def map_windows(experiment: Any, manifest: Dict[str, Any], days: Any) -> Optiona
     wins = manifest["time_windows"]
     if days == "events":
         repo = experiment.catalog_repo
-        return {w["id"] for w in wins if repo.get_test_cat(w["key"]).get_number_of_events() > 0}
+
+        def keep(w):
+            try:
+                return repo.get_test_cat(w["key"]).get_number_of_events() > 0
+            except FileNotFoundError:
+                return any(Path(m.registry.get_forecast_key(w["key"])).exists() for m in experiment.models)
+
+        return {w["id"] for w in wins if keep(w)}
     with open(experiment.registry.abs(days)) as f:
         keep = {line.strip()[:10] for line in f if line.strip()}
     return {w["id"] for w in wins if w["key"][:10] in keep}
@@ -480,7 +487,8 @@ def export_experiment(
     Options under ``postprocess: dashboard`` besides ``citation``, ``fair`` and ``logos``:
 
     * ``map_days``: forecast maps only for these windows: ``events`` (windows with events
-      in the testing catalog) or a file with one window start date per line.
+      in the testing catalog, and the latest ones, forecast but not tested yet) or a file
+      with one window start date per line.
     * ``dist_points``: number of quantiles kept of each simulated test distribution.
     * ``summary``: a JSON file with the summary of the results over all windows (cumulative
       log-likelihood, information gain, ...), drawn above the per-window results.
