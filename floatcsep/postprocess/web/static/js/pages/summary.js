@@ -30,12 +30,9 @@ export async function summary(root, m, charts) {
     const st = { kind: "ig_ll", part: "" };
     const kindSeg = seg([["ig_ll", `Information gain vs ${sm.ref}`], ["ll", "Log-likelihood"]], st.kind, (v) => { st.kind = v; draw(); });
     const partSeg = seg(PARTS, st.part, (v) => { st.part = v; draw(); });
-    const nev = Object.values(sm.events).reduce((a, b) => a + b, 0);
-    const text = `${sm.days.length} days, ${nev} target events on ${Object.keys(sm.events).length} days. ${sm.note}`;
-    const chart = add("Summary", el("div", {}, head(kindSeg, partSeg), chartNode("tall"), note(text)),
-      { sub: `Cumulative over all windows · ${sm.rule}`, tight: true });
+    const chart = add("Summary", el("div", {}, head(kindSeg, partSeg), chartNode("tall")), { sub: "Cumulative over all windows", tight: true });
     const tableWrap = el("div", { class: "table-scroll" });
-    add("Summary Table", tableWrap, { flush: true, sub: `Totals at ${sm.days[sm.days.length - 1]} [nats]` }, false);
+    add("Summary Table", tableWrap, { flush: true, sub: "nats" }, false);
     const cols = [["ll", "LL"], ["ig_ll", "IG"], ["ig_ll_n", "IG number"], ["ig_ll_s", "IG spatial"], ["ig_ll_m", "IG magnitude"]];
     function draw() {
       const key = st.kind + st.part, c = chrome();
@@ -68,7 +65,7 @@ export async function summary(root, m, charts) {
     const vseg = seg([["cum", "Cumulative"], ["year", "Per year"]], st.view, (v) => { st.view = v; draw(); });
     const sub = note("");
     const chart = add("Number of Events", el("div", {}, head(vseg, msel), chartNode("tall"), sub),
-      { sub: "N-test over all windows: the forecast distribution of a total is the convolution of the daily ones", tight: true });
+      { tight: true });
     const rejected = (d1, d2) => Math.min(d1, d2) < 0.025;
     function cumulative(c) {
       const n = st.model, cu = sm.n.cum[n], color = col(n), ink = css("--ink"), e = cu.q50.length - 1;
@@ -94,8 +91,7 @@ export async function summary(root, m, charts) {
         ],
       }, true);
       const k = sm.n.obs_cum[sm.n.obs_cum.length - 1];
-      sub.textContent = `${n}: ${k} observed, forecast ${cu.q50[e]} [${cu.q025[e]}, ${cu.q975[e]}], δ1 = ${fmt.num(cu.d1, 3)}, `
-        + `δ2 = ${fmt.num(cu.d2, 3)}: ${rejected(cu.d1, cu.d2) ? "rejected" : "consistent"} at α = 0.05.`;
+      sub.textContent = `Observed ${k}, forecast ${cu.q50[e]} (95%: ${cu.q025[e]}–${cu.q975[e]}), ${rejected(cu.d1, cu.d2) ? "inconsistent" : "consistent"}`;
     }
     function yearly(c) {
       const ys = Object.keys(sm.n.obs_year), names = models.filter((x) => sm.n.yearly[x]), w = 0.8 / names.length, ink = css("--ink");
@@ -106,7 +102,7 @@ export async function summary(root, m, charts) {
       }));
       chart.setOption({
         ...c,
-        legend: { ...c.legend, data: names },
+        legend: { ...c.legend, data: [...names, { name: "observed", icon: "rect", itemStyle: { color: ink } }] },
         grid: { ...c.grid, left: 64, top: 36, bottom: 40 },
         tooltip: { ...c.tooltip, trigger: "item", formatter: (p) => {
           const [x, lo, hi, me, bad, i] = p.data, y = ys[Math.round(x)];
@@ -135,7 +131,7 @@ export async function summary(root, m, charts) {
             } },
         ],
       }, true);
-      sub.textContent = "Black: observed events in the year. Bars: 95% forecast interval, dot: median (open dot: rejected at α = 0.05).";
+      sub.textContent = "Bar: 95% interval · dot: median · open dot: inconsistent";
     }
     function draw() {
       msel.style.display = st.view === "cum" ? "" : "none";
@@ -147,16 +143,12 @@ export async function summary(root, m, charts) {
   // randomized PIT of the daily number of events, all days pooled: flat when calibrated
   function pit() {
     const names = models.filter((n) => sm.pit[n]);
-    const text = "Probability integral transform of the observed daily count under each day's forecast, randomized within the "
-      + "jump of the discrete distribution, over all days. A calibrated forecast gives a flat histogram (dashed line); a deficit "
-      + "in the top bins means too many forecast events. χ² with 9 degrees of freedom, 16.9 at α = 0.05.";
-    const chart = add("Calibration of the Daily Number", el("div", {}, chartNode(), note(text)),
-      { sub: names.map((n) => `${n} χ² ${sm.pit[n].chi2}`).join(" · "), tight: true });
+    const chart = add("Calibration of the Daily Number", el("div", {}, chartNode()), { sub: "Flat is calibrated", tight: true });
     return () => {
       const c = chrome();
       chart.setOption({
         ...c,
-        legend: { ...c.legend, data: names },
+        legend: { ...c.legend, data: names, formatter: (n) => `${n}  χ² ${sm.pit[n].chi2}` },
         grid: { ...c.grid, left: 52, top: 36, bottom: 36 },
         tooltip: { ...c.tooltip, trigger: "axis", valueFormatter: (v) => fmt.num(v, 2) },
         xAxis: axis({ type: "category", data: [...Array(10).keys()].map((i) => `${i / 10}–${(i + 1) / 10}`) }),
@@ -173,11 +165,7 @@ export async function summary(root, m, charts) {
   // paired information gain vs the reference with its 95% interval, over all days and by period
   function paired() {
     const names = models.filter((n) => sm.paired.ig[n]), periods = Object.keys(sm.paired.periods);
-    const seqs = sm.paired.sequences.map(([a, b]) => `${a} to ${b}`).join(", ");
-    const text = `Sum of the daily log-score differences against ${sm.ref} (as in the summary curve), with a 95% interval from `
-      + `their day-to-day variance (paired T-test). Main sequences: ${seqs}. An interval not crossing zero is a significant difference.`;
-    const chart = add(`Paired Information Gain vs ${sm.ref}`, el("div", {}, chartNode(), note(text)),
-      { sub: periods.map((p) => `${p}: ${sm.paired.periods[p]} events`).join(" · "), tight: true });
+    const chart = add(`Paired Information Gain vs ${sm.ref}`, el("div", {}, chartNode()), { sub: "95% intervals", tight: true });
     return () => {
       const c = chrome(), pcol = [css("--ink"), css("--bad"), css("--link")];
       const series = periods.map((p, j) => ({

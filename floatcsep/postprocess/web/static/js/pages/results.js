@@ -57,13 +57,6 @@ const OVERVIEW = "Log-likelihood of the observed events under each model, window
   + "test. The cumulative curve adds the windows up: the model with the highest curve explained the observed seismicity "
   + "best so far. Differences between models matter more than the values themselves.";
 
-const READ = {
-  consistency: "Dot: observed value. Grey box and line: range of the values expected from the forecast (50% and the "
-    + "chosen level). The model is consistent when the dot falls within the expected range.",
-  comparative: "Dot: information gain over the reference model. Line: its confidence interval. Green or red when the "
-    + "interval excludes zero.",
-};
-
 const QUANTILE = {
   two: "δ1 / δ2: probability under the forecast of at least / at most the observed value. Inconsistent if either is below α/2.",
   upper: "δ1: probability under the forecast of a value at least as large as the observed one. Inconsistent if below α.",
@@ -171,7 +164,10 @@ export async function render(root, ctx) {
   };
   const testOf = () => tests.find((t) => t.id === state.test);
   const refs = (t) => [].concat(t.ref_model || []);
-  const recs = () => index.filter((r) => r.test === (testOf().src ? testOf().src.id : state.test));
+  const srcId = () => (testOf().src ? testOf().src.id : state.test);
+  const byTest = {}, byKey = new Map(index.map((r) => [`${r.test}:${r.model}:${r.window}`, r]));
+  for (const r of index) (byTest[r.test] ||= []).push(r);
+  const recs = () => byTest[srcId()] || [];
   const winRecs = () => recs().filter((r) => r.window === state.win);
   const winLabel = () => `Window ${wIdx[state.win] + 1}, ${windows[wIdx[state.win]].label}`;
   const level = () => `${Math.round(100 * (1 - state.alpha))}%`;
@@ -219,8 +215,7 @@ export async function render(root, ctx) {
   const detailPanel = panel("Test Distribution", detailNode, { tight: true });
   const figPanel = panel("pyCSEP Figure", figBody);
   const legend = el("div", { class: "legend" });
-  const howto = el("p", { class: "note", style: { margin: "0 14px 12px" } });
-  mainPanel.append(legend, howto);
+  mainPanel.append(legend);
   const title = mainPanel.querySelector("h2");
   const [sub, detailSub] = [mainPanel, detailPanel].map((x) => x.querySelector(".panel-head").appendChild(el("span", { class: "sub" })));
   root.append(el("div", { class: "span-8 stack" }, mainPanel, detailPanel, figPanel));
@@ -341,8 +336,7 @@ export async function render(root, ctx) {
       yName = "Simulations";
     } else return hide();
     detailPanel.style.display = "";
-    const tails = two ? "both tails, two-sided test" : `${side} tail, one-sided test`;
-    detailSub.textContent = `${mName[rec.model]}. Red: values that make the model inconsistent at α = ${a} (${tails})`;
+    detailSub.textContent = `${mName[rec.model]} · red: inconsistent values`;
     const ok = verdict(rec, a, side), color = ok === null ? css("--ink-3") : ok ? css("--good") : css("--bad");
     const prob = yName === "Probability", c = chrome(), bad = css("--bad"), eps = hw * 1e-3;
     const low = (x) => x + hw < lo - eps, high = (x) => x - hw > hi + eps;
@@ -440,15 +434,19 @@ export async function render(root, ctx) {
     main.off("click");
     main.on("click", (q) => openWindow(shown[q.data[0]].id, models[q.data[1]].id));
     const keys = Object.keys(classes).map(Number);
-    const count = (mid, v) => wl.filter((w) => cellOf(mid, w.id) === v).length;
+    const counts = models.map((mod) => {
+      const n = Object.fromEntries(keys.map((v) => [v, 0]));
+      for (const w of wl) { const v = cellOf(mod.id, w.id); if (v in n) n[v]++; }
+      return n;
+    });
     table(["Model", ...keys.map((v) => classes[v][0])],
-      models.map((mod) => [modelLink(mod.id), ...keys.map((v) => String(count(mod.id, v)))]));
+      models.map((mod, i) => [modelLink(mod.id), ...keys.map((v) => String(counts[i][v]))]));
   }
 
-  const find = (mid, wid) => recs().find((x) => x.model === mid && x.window === wid);
+  const find = (mid, wid) => byKey.get(`${srcId()}:${mid}:${wid}`);
 
   function consistencyTime(t) {
-    grid(t.name, "All windows. Select a cell to open that window", (mid, wid) => {
+    grid(t.name, "", (mid, wid) => {
       const r = find(mid, wid), ok = r ? verdict(r, state.alpha, sideOf(t)) : null;
       return ok === null ? null : ok ? 1 : 0;
     }, { 1: ["Consistent", css("--good")], 0: ["Inconsistent", css("--bad")] });
@@ -491,7 +489,7 @@ export async function render(root, ctx) {
   }
 
   function comparativeTime(t) {
-    grid(t.name, `All windows. Reference ${refs(t).join(", ") || "–"}. Select a cell to open that window`, (mid, wid) => {
+    grid(t.name, `Reference ${refs(t).join(", ") || "–"}`, (mid, wid) => {
       const r = find(mid, wid);
       if (!r || !r.ci || !Number.isFinite(r.ci[0]) || !Number.isFinite(r.ci[1])) return null;
       return r.ci[0] > 0 ? 1 : r.ci[1] < 0 ? 0 : 2;
@@ -515,7 +513,7 @@ export async function render(root, ctx) {
     }
     const value = state.cum ? (mid, wid) => cum[mid][wIdx[wid]] : per;
     lines(state.cum ? `Cumulative ${what}` : `${what[0].toUpperCase()}${what.slice(1)} per window`,
-      `From the ${t.src.name}. Higher is better. Select a window to see the test there`, value,
+      t.src.name, value,
       pseudo ? "Pseudo log-likelihood" : "Log-likelihood");
     main.off("click");
     main.on("click", (q) => {
@@ -655,7 +653,6 @@ export async function render(root, ctx) {
     const t = testOf(), overTime = ["sequential", "sequential_comparative", "overview"].includes(t.type);
     const time = state.view === "time" && windows.length > 1;
     definition(t);
-    howto.textContent = !time && READ[t.type] ? READ[t.type] : "";
     winField.style.display = overTime || (time && t.type !== "batch") ? "none" : "";
     cumField.style.display = t.type === "overview" ? "" : "none";
     daysField.style.display = time && ["consistency", "comparative"].includes(t.type) ? "" : "none";
