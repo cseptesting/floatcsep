@@ -207,10 +207,19 @@ def test_map_windows(tmp_path):
     from floatcsep.postprocess.web.export import map_windows
 
     man = {"time_windows": [{"id": "w0", "key": "2020-01-01_2020-01-02"}, {"id": "w1", "key": "2020-01-02_2020-01-03"}]}
+    man["time_windows"] += [{"id": "w2", "key": "2020-01-03_2020-01-04"}, {"id": "w3", "key": "2020-01-04_2020-01-05"}]
     cats = {"2020-01-01_2020-01-02": 0, "2020-01-02_2020-01-03": 2}
-    repo = SimpleNamespace(get_test_cat=lambda k: SimpleNamespace(get_number_of_events=lambda: cats[k]))
+
+    def get_test_cat(k):
+        if k not in cats:
+            raise FileNotFoundError(k)
+        return SimpleNamespace(get_number_of_events=lambda: cats[k])
+
+    (tmp_path / "fc_2020-01-03_2020-01-04.csv").write_text("x")
+    model = SimpleNamespace(registry=SimpleNamespace(get_forecast_key=lambda k: tmp_path / f"fc_{k}.csv"))
     (tmp_path / "days.txt").write_text("2020-01-01\n")
-    exp = SimpleNamespace(catalog_repo=repo, registry=SimpleNamespace(abs=lambda p: tmp_path / p))
+    exp = SimpleNamespace(catalog_repo=SimpleNamespace(get_test_cat=get_test_cat), models=[model],
+                          registry=SimpleNamespace(abs=lambda p: tmp_path / p))
     assert map_windows(exp, man, None) is None
-    assert map_windows(exp, man, "events") == {"w1"}
+    assert map_windows(exp, man, "events") == {"w1", "w2"}
     assert map_windows(exp, man, "days.txt") == {"w0"}

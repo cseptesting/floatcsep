@@ -299,13 +299,21 @@ def export_figures(experiment, manifest, out):
 
 
 def map_windows(experiment, manifest, days):
-    """Window ids to export forecasts for: ``events`` (windows with testing events) or a file of start dates."""
+    """Window ids to export forecasts for: ``events`` (windows with testing events, and the latest
+    ones, forecast but not tested yet) or a file of start dates."""
     if not days:
         return None
     wins = manifest["time_windows"]
     if days == "events":
         repo = experiment.catalog_repo
-        return {w["id"] for w in wins if repo.get_test_cat(w["key"]).get_number_of_events() > 0}
+
+        def keep(w):
+            try:
+                return repo.get_test_cat(w["key"]).get_number_of_events() > 0
+            except FileNotFoundError:
+                return any(Path(m.registry.get_forecast_key(w["key"])).exists() for m in experiment.models)
+
+        return {w["id"] for w in wins if keep(w)}
     keep = {line.strip()[:10] for line in Path(experiment.registry.abs(days)).read_text().splitlines() if line.strip()}
     return {w["id"] for w in wins if w["key"][:10] in keep}
 

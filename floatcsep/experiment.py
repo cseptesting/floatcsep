@@ -27,7 +27,7 @@ from floatcsep import schema
 from floatcsep.schema import check_experiment, check_entries
 from floatcsep.space import TestingSpace
 from floatcsep.infrastructure.registries import ExperimentRegistry
-from floatcsep.infrastructure.repositories import ResultsRepository, CatalogRepository
+from floatcsep.infrastructure.repositories import parse_coverage, ResultsRepository, CatalogRepository
 from floatcsep.utils.helpers import (
     NoAliasLoader,
     read_time_cfg,
@@ -237,6 +237,8 @@ class Experiment:
         self.catalog_repo.set_main_catalog(
             catalog, self.time_config, self.region_config, self.input_config, self.space
         )
+        if kwargs.get("coverage") is not None:
+            self.catalog_repo.release = parse_coverage(kwargs["coverage"])
 
         self.models = self.set_models(
             models or kwargs.get("model_config"), kwargs.get("order", None)
@@ -249,6 +251,8 @@ class Experiment:
         self.force_rerun = kwargs.get("force_rerun", False)
         self.rerun_stale = kwargs.get("rerun_stale", False)
         self.latency = pandas.Timedelta(kwargs.get("latency") or 0).to_pytimedelta()
+        self.test_latency = pandas.Timedelta(kwargs.get("test_latency") or 0).to_pytimedelta()
+        self.concurrent_tasks = kwargs.get("concurrent_tasks", None)
         self.executor = kwargs.get("executor", "processes")
         if self.executor not in ("threads", "processes"):
             raise ValueError(f"executor must be 'threads' or 'processes', not '{self.executor}'")
@@ -471,7 +475,8 @@ class Experiment:
         coverage = self.catalog_repo.coverage
         if coverage is not None:
             coverage -= self.latency
-            log.info(f"Catalog coverage: windows up to {coverage} can be forecast and tested")
+            log.info(f"Catalog coverage: windows up to {coverage} can be forecast")
+            log.info(f"Windows up to {coverage - self.test_latency} can be tested")
         self.ledger = Ledger(
             Path(self.registry.run_dir, "ledger.db"),
             self.registry.workdir,
@@ -489,6 +494,7 @@ class Experiment:
             seed=self.seed,
             catalog=self.registry.abs(self.catalog_repo.cat_path) if self.catalog_repo.cat_path else None,
             coverage=coverage,
+            test_latency=self.test_latency,
             frozen=self.catalog_repo.mode == "incremental",
             filters={
                 "test": self.space.filters(),
@@ -574,7 +580,8 @@ class Experiment:
         :meth:`Ledger.history`): the largest peak memory among runs with an input catalog of
         similar size (half to twice), or else the smallest among larger inputs, or else the
         largest peak scaled to this input, times 1.2; and the median CPU use. Without earlier
-        runs it returns None, so the run goes alone and is measured.
+        runs it returns None: the run goes with the model's declared needs (1 cpu), one at a
+        time per model, and is measured.
         """
         model = self.get_model(task.model) if task.kind == "forecast" else None
         if model is None or not getattr(model, "func", None):
@@ -757,6 +764,11 @@ class Experiment:
             if "logging" in _dict:
                 kwargs.pop("logging")
 
+        # options given both in the file and the command line: the command line wins, if set
+        for k in [k for k in kwargs if k in _dict]:
+            v = kwargs.pop(k)
+            if v is not None:
+                _dict[k] = v
         return cls(**_dict, **kwargs)
 
 
@@ -773,6 +785,7 @@ def plan_tasks(
     coverage: datetime.datetime = None,
     frozen: bool = False,
     filters: dict = None,
+    test_latency: datetime.timedelta = None,
 ) -> TaskGraph:
     """
     Plans the tasks of an experiment: test and input catalogs, forecasts and evaluations, each
@@ -812,6 +825,9 @@ def plan_tasks(
             not depend on the main catalog).
         filters: The settings the test and input catalogs are filtered with, part of their
             spec, so changing them makes the catalogs (and what uses them) stale.
+        test_latency: Time a window waits after its end before it is tested, e.g. so that its
+            events are revised (forecasts from the real-time catalog, tests a week later): a
+            window is tested once ``coverage - test_latency`` reaches its end. None: no wait.
 
     Returns:
         The task graph.
@@ -827,7 +843,10 @@ def plan_tasks(
         return "test_catalog", None, w, None
 
     def covered(w, edge):
-        return coverage is None or str2timewindow(w)[edge] <= coverage
+        if coverage is None:
+            return True
+        lag = test_latency if edge == 1 and test_latency else datetime.timedelta(0)
+        return str2timewindow(w)[edge] <= coverage - lag
 
     def add(task, deps=(), ready=True):
         if ready and all(d in graph.tasks for d in deps):
@@ -865,7 +884,7 @@ def plan_tasks(
             if src and "seed" in fk:
                 base = fk["seed"] if isinstance(fk["seed"], int) else seed
                 if base is not None:
-                    kw["seed"] = task_seed(base, fc(m.name, w))
+                    kw["seed"] = task_seed(base, fc(m.name, w), bits=31)
                     spec = {**spec, "seed": kw["seed"]}
             res = getattr(m, "resources", None) or {}
             forecast = Task(

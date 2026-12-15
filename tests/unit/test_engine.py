@@ -103,20 +103,33 @@ class TestTaskGraph(unittest.TestCase):
 
 class TestAdaptiveDispatch(unittest.TestCase):
 
-    def test_unknown_estimate_runs_alone(self):
-        live, peak = [0], [0]
+    def test_unknown_estimate_one_per_model(self):
+        live, peak, per = [0], [0], {}
 
-        def work():
+        def work(m):
             live[0] += 1
+            per[m] = per.get(m, 0) + 1
             peak[0] = max(peak[0], live[0])
+            self.assertEqual(per[m], 1)
             time.sleep(0.05)
+            per[m] -= 1
             live[0] -= 1
 
         g, f = TaskGraph(), Funcs()
         for i in range(4):
-            f.add(g, work, "forecast", model=str(i))
-        g.run_parallel(f, max_workers=4, cpus=4, estimate=lambda t: None)
-        self.assertEqual(peak[0], 1)
+            for w in range(3):
+                f.add(g, lambda m=str(i): work(m), "forecast", model=str(i), window=str(w))
+        g.run_parallel(f, max_workers=8, cpus=8, estimate=lambda t: None)
+        self.assertEqual((peak[0], g.failed), (4, {}))
+
+    def test_full_pool_does_not_rescan_ready(self):
+        g, f = TaskGraph(), Funcs()
+        for i in range(200):
+            f.add(g, lambda: time.sleep(0.001), "evaluation", window=str(i))
+        skip, calls = g._skip, []
+        g._skip = lambda k: calls.append(k) or skip(k)
+        g.run_parallel(f, max_workers=2, cpus=2)
+        self.assertEqual((len(calls), g.failed), (200, {}))
 
     def peak(self, free):
         live, peak = [0], [0]
