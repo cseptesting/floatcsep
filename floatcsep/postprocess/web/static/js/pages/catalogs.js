@@ -153,7 +153,7 @@ export async function render(root, ctx) {
     const ticks = [magLo, (magLo + magHi) / 2, magHi].map((v) => +v.toFixed(1));
     const dot = (bg, border, opacity = 1) => el("i", { class: "swatch dot", style: { background: bg, border, opacity } });
     const one = state.win !== null && kinds().includes("testing");
-    legend.replaceChildren(
+    legend.replaceChildren(...[
       ...kinds().slice().reverse().map((k) => el("span", {}, one && k === "testing"
         ? [dot(color(k), `2px solid ${css("--bad")}`), "Testing catalog, this window"]
         : [swatch(color(k), "dot"), `${LABEL[k]} catalog`])),
@@ -161,7 +161,8 @@ export async function render(root, ctx) {
       el("span", {}, ticks.map((t) => el("i", {
         class: "swatch dot",
         style: { width: `${2 * radius(t)}px`, height: `${2 * radius(t)}px`, background: "none", border: `1px solid ${css("--ink-2")}` },
-      })), ticks.map((t) => `M${t}`).join(" / ")));
+      })), ticks.map((t) => `M${t}`).join(" / ")),
+    ].filter(Boolean));
   }
 
   const [grc, mt, per] = charts = [makeChart(grNode), makeChart(mtNode), perNode && makeChart(perNode)];
