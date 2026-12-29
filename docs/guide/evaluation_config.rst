@@ -5,7 +5,7 @@ Evaluations Definition
 
 **floatCSEP** evaluate forecasts using the routines defined in **pyCSEP** (See `Testing Theory <https://docs.cseptesting.org/getting_started/theory.html>`_). Depending on the forecast types (e.g., **GriddedForecasts** or **CatalogForecasts**), different evaluation functions can be used.
 
-Each evaluation specifies a ``func`` parameter, representing the evaluation function to be applied, a configuration of the function with ``func_kwargs`` (e.g., number of simulations, confidence intervals) and a ``plot_func`` parameter for visualizing the results. Evaluations for **GriddedForecasts** typically use functions from :mod:`csep.core.poisson_evaluations` or :mod:`csep.core.binomial_evaluations`, while evaluations for **CatalogForecasts** use functions from :mod:`csep.core.catalog_evaluations`.
+Each evaluation specifies a ``func`` parameter, representing the evaluation function to be applied, a configuration of the function with ``func_kwargs`` (e.g., number of simulations, confidence intervals) and an optional ``plot_func`` parameter for visualizing the results. Evaluations for **GriddedForecasts** typically use functions from :mod:`csep.core.poisson_evaluations` or :mod:`csep.core.binomial_evaluations`, while evaluations for **CatalogForecasts** use functions from :mod:`csep.core.catalog_evaluations`.
 
 .. important::
 
@@ -17,6 +17,8 @@ Each evaluation specifies a ``func`` parameter, representing the evaluation func
 .. code-block:: yaml
    :caption: test_config.yml
 
+    - N-test:
+        func: poisson_evaluations.number_test
     - S-test:
         func: poisson_evaluations.spatial_test
         plot_func: plot_consistency_test
@@ -26,6 +28,11 @@ Each evaluation specifies a ``func`` parameter, representing the evaluation func
         func: poisson_evaluations.paired_t_test
         ref_model: Model A
         plot_func: plot_comparison_test
+
+
+Omit ``plot_func`` to save numerical results without an evaluation figure.
+In this example the N-test still runs and appears in the report metadata.
+Only the S-test and T-test contribute figures to the test results section.
 
 
 Evaluation Parameters
@@ -45,7 +52,7 @@ Each evaluation listed in ``test_config`` accepts the following parameters:
        **floatCSEP** function.
    * - **func_kwargs**
      - Any keyword argument to control the specific **func**. For example, :func:`poisson_evaluations.spatial_test <csep.core.poisson_evaluations.spatial_test>` may be configured with ``num_simulations: 2000``.
-   * - **plot_func** (required)
+   * - **plot_func** (optional)
      - The function to plot the evaluation results, from either the :mod:`csep.utils.plots` module (e.g., :func:`plot_poisson_consistency_test <csep.utils.plots.plot_poisson_consistency_test>`) or **floatCSEP** :mod:`~floatcsep.utils.helpers` module.
    * - **plot_args**
      - Arguments passed to customize the plot function. Can be titles, labels, colors, font size, etc. Review the documentation of the respective function.

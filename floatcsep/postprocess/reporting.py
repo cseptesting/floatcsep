@@ -150,43 +150,45 @@ def generate_report(experiment: "Experiment", timewindow: int = -1) -> None:
                 )
 
     # Test result plots
-    report.add_heading("Test results", level=2)
-    for tw in windows:
-        tw_str = timewindow2str(tw)
-        if show_tw_heading:
-            report.add_heading(f"Results for {tw_str}", level=3)
-        test_level = 4 if show_tw_heading else 3
-        model_level = test_level + 1
+    plotted_tests = [test for test in experiment.tests if test.plot_func]
+    if plotted_tests:
+        report.add_heading("Test results", level=2)
+        for tw in windows:
+            tw_str = timewindow2str(tw)
+            if show_tw_heading:
+                report.add_heading(f"Results for {tw_str}", level=3)
+            test_level = 4 if show_tw_heading else 3
+            model_level = test_level + 1
 
-        for test in experiment.tests:
-            result = experiment.registry.get_figure_key(tw_str, test)
-            report.add_figure(
-                f"{test.name}",
-                result,
-                level=test_level,
-                caption=test.markdown,
-                width=results_width,
-            )
-
-            if "per_model" not in getattr(test, "plot_modes", []):
-                continue
-
-            for model in experiment.models:
-                try:
-                    result = experiment.registry.get_figure_key(
-                        tw_str, f"{test.name}_{model.name}"
-                    )
-                except KeyError:
-                    continue
-                if not os.path.isfile(result):
-                    continue
+            for test in plotted_tests:
+                result = experiment.registry.get_figure_key(tw_str, test)
                 report.add_figure(
-                    f"{model.name}",
+                    f"{test.name}",
                     result,
-                    level=model_level,
+                    level=test_level,
                     caption=test.markdown,
                     width=results_width,
                 )
+
+                if "per_model" not in getattr(test, "plot_modes", []):
+                    continue
+
+                for model in experiment.models:
+                    try:
+                        result = experiment.registry.get_figure_key(
+                            tw_str, f"{test.name}_{model.name}"
+                        )
+                    except KeyError:
+                        continue
+                    if not os.path.isfile(result):
+                        continue
+                    report.add_figure(
+                        f"{model.name}",
+                        result,
+                        level=model_level,
+                        caption=test.markdown,
+                        width=results_width,
+                    )
 
     report.table_of_contents()
     report.save(report_path)
