@@ -259,7 +259,7 @@ Some example of region configurations would be:
 |        depth_max: 30                           |                                                                     |
 +------------------------------------------------+---------------------------------------------------------------------+
 | .. code-block:: yaml                           | - Loads a file ``region_file.txt`` which contains the cells'        |
-|                                                |   originsof the region.                                             |
+|                                                |   origins of the region.                                            |
 |    region_config:                              | - Contains two magnitude bins: ``[6.0, 7.0)``, ``[7.0, 8.0)`` and   |
 |        region: region_file.txt                 |                                                                     |
 |        depth_min: 70                           |                                                                     |
@@ -269,6 +269,15 @@ Some example of region configurations would be:
 |            - 7.0                               |                                                                     |
 |            - 8.0                               |                                                                     |
 +------------------------------------------------+---------------------------------------------------------------------+
+
+
+For a region file, list one lower-left cell origin per row (longitude, latitude
+in degrees). Cells must be square and aligned on a regular grid. Include at
+least one pair of adjacent longitude or latitude values so that the smallest
+coordinate gap gives the cell size. Missing rows and columns are allowed.
+For example, longitudes 0, 0.1, 0.3 and 0.5 at a single latitude define
+0.1-degree cells, with gaps at 0.2 and 0.4. If every other column and row
+is missing, the original finer spacing cannot be recovered from the file alone.
 
 
 Seismicity Catalog

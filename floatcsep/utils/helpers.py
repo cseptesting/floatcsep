@@ -16,7 +16,6 @@ import matplotlib
 # third-party libraries
 import numpy
 import pandas
-import scipy.stats
 import seaborn
 import yaml
 from matplotlib import pyplot
@@ -289,6 +288,25 @@ def read_time_cfg(time_config, **kwargs):
     return time_config
 
 
+def _infer_grid_spacing(origins):
+    """Infer square cell size from at least one pair of adjacent coordinates."""
+    if origins.ndim != 2 or origins.shape[1] != 2 or not numpy.isfinite(origins).all():
+        raise ValueError("Expected finite longitude and latitude pairs for grid spacing.")
+
+    # Missing rows or columns can make a multiple of the cell size more common
+    # than the actual spacing. A constant axis contributes no gaps.
+    gaps = numpy.concatenate([numpy.diff(numpy.unique(axis)) for axis in origins.T])
+    if not gaps.size or numpy.isclose(gaps.min(), 0):
+        raise ValueError("Cannot infer grid spacing from indistinguishable coordinates.")
+
+    # Avoid subtraction noise (e.g. 80.1 - 80.0) in the pyCSEP bin edges.
+    dh = numpy.round(gaps.min(), 12)
+    offsets = (origins - origins.min(axis=0)) / dh
+    if not numpy.allclose(offsets, numpy.rint(offsets), rtol=0, atol=1e-6):
+        raise ValueError("Region origins are not aligned at the inferred grid spacing.")
+    return dh
+
+
 def parse_region(region_data, magnitudes=None, path=""):
     """
     Resolves a region specification into a :class:`csep.core.regions.CartesianGrid2D`.
@@ -325,9 +343,7 @@ def parse_region(region_data, magnitudes=None, path=""):
             data = numpy.array(
                 [re.split(r"\s+|,", i.strip()) for i in parsed_region[1:]], dtype=float
             )
-        dh1 = scipy.stats.mode(numpy.diff(numpy.unique(data[:, 0]))).mode
-        dh2 = scipy.stats.mode(numpy.diff(numpy.unique(data[:, 1]))).mode
-        dh = numpy.nanmin([dh1, dh2])
+        dh = _infer_grid_spacing(data)
         region = CartesianGrid2D.from_origins(
             data, name=region_data, magnitudes=magnitudes, dh=dh
         )
