@@ -1,8 +1,10 @@
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import floatcsep.postprocess.reporting as reporting
+from floatcsep.evaluation import Evaluation
 
 
 class TestReportingGenerateReport(unittest.TestCase):
@@ -49,6 +51,36 @@ class TestReportingGenerateReport(unittest.TestCase):
         mr.save.assert_called_once()
 
         mock_markdown_to_pdf.assert_called_once()
+
+    @patch("floatcsep.postprocess.reporting.markdown_to_pdf")
+    @patch("floatcsep.postprocess.reporting.MarkdownReport")
+    def test_report_omits_missing_evaluation_figures(self, mock_report, mock_pdf):
+        experiment = MagicMock()
+        experiment.postprocess.get.return_value = None
+        experiment.registry.run_dir = Path("/tmp/run")
+        experiment.time_windows = [[datetime(2020, 1, 1), datetime(2021, 1, 1)]]
+        experiment.catalog_repo.catalog = None
+        experiment.models = []
+        experiment.tests = [Evaluation("N-test", "poisson_evaluations.number_test")]
+
+        reporting.generate_report(experiment)
+
+        report = mock_report.return_value
+        self.assertIn("N-test", report.add_introduction.call_args.args[0]["Evaluations"])
+        experiment.registry.get_figure_key.assert_not_called()
+        report.add_figure.assert_not_called()
+        report.save.assert_called_once()
+        self.assertNotIn("Test results", [c.args[0] for c in report.add_heading.call_args_list])
+
+        plotted = Evaluation(
+            "Plotted", "poisson_evaluations.number_test", plot_func="plot_consistency_test"
+        )
+        experiment.tests.append(plotted)
+        reporting.generate_report(experiment)
+        experiment.registry.get_figure_key.assert_called_once_with(
+            "2020-01-01_2021-01-01", plotted
+        )
+        report.add_figure.assert_called_once()
 
 
 class TestMarkdownReport(unittest.TestCase):

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 import floatcsep.postprocess.plot_handler as plot_handler
+from floatcsep.evaluation import Evaluation
 
 
 class TestPlotHandler(unittest.TestCase):
@@ -24,7 +25,8 @@ class TestPlotHandler(unittest.TestCase):
         mock_test.plot_args = [""]
         mock_test.plot_kwargs = [""]
 
-        mock_experiment.tests = [mock_test]
+        no_plot = Evaluation("N-test", "poisson_evaluations.number_test")
+        mock_experiment.tests = [no_plot, mock_test]
         mock_timewindow2str.return_value = [["2021-01-01", "2021-12-31"]]
 
         plot_handler.plot_results(mock_experiment)

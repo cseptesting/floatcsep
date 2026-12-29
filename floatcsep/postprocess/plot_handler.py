@@ -37,6 +37,8 @@ def plot_results(experiment: "Experiment", dpi: int = 300, show: bool = False) -
         return [m for m in models if isfile(registry.get_result_key(w, t.name, m.name))]
 
     for test in experiment.tests:
+        if not test.plot_func:
+            continue
         log.info("Plotting results for test '%s'", test.name)
         for func, fargs, fkwargs, mode in zip(
             test.plot_func,
