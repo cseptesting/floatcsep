@@ -1,4 +1,5 @@
 import os.path
+import tempfile
 import unittest
 import numpy
 from datetime import datetime
@@ -314,6 +315,49 @@ class RegionUtilsTest(unittest.TestCase):
         region, path = parse_region(region_file, magnitudes=numpy.array([1.0]))
         self.assertEqual(region_file, path)
         self.assertEqual(4, region.num_nodes)
+
+    def test_sparse_region_keeps_gaps_outside_catalog(self):
+        offsets = [0, 1, 3, 5]
+        origins = [(80 + i / 4, 42 + j / 4) for i in offsets for j in offsets]
+        with tempfile.TemporaryDirectory() as tmp:
+            numpy.savetxt(os.path.join(tmp, "region.txt"), origins)
+            region, _ = parse_region("region.txt", path=tmp)
+
+        self.assertEqual(region.dh, 0.25)
+        lon, lat = numpy.array(origins).T
+        numpy.testing.assert_array_equal(
+            region.get_index_of(lon + 0.125, lat + 0.125), numpy.arange(len(origins))
+        )
+        numpy.testing.assert_array_equal(
+            region.get_masked([80.125, 80.625, 80.875], [42.125, 42.125, 42.625]),
+            [False, True, True],
+        )
+
+    def test_single_row_region_with_decimal_spacing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            numpy.savetxt(
+                os.path.join(tmp, "line.csv"),
+                [(80.4, 42), (80.1, 42), (80, 42), (80.6, 42)],
+                delimiter=",",
+                header="lon,lat",
+            )
+            region, _ = parse_region("line.csv", path=tmp)
+        self.assertAlmostEqual(region.dh, 0.1)
+        numpy.testing.assert_array_equal(
+            region.get_masked([80.05, 80.25, 80.45], [42.05] * 3), [False, True, False]
+        )
+
+    def test_region_without_inferable_spacing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for origins in (
+                [(0, 0)],
+                [(0, 0), (0.2, 0), (0.5, 0)],
+                [(0, 0), (1e-12, 0), (1, 0)],
+            ):
+                with self.subTest(origins=origins):
+                    numpy.savetxt(os.path.join(tmp, "region.txt"), origins)
+                    with self.assertRaisesRegex(ValueError, "spacing"):
+                        parse_region("region.txt", path=tmp)
 
 
 class InputConfigTest(unittest.TestCase):
